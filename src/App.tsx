@@ -11,6 +11,7 @@ import {
   batchUpdateDoctorsInCloud,
   changeAdminPasswordInCloud,
   deleteDoctorInCloud,
+  executeDangerResetInCloud,
   replaceAllDoctorsInCloud,
   replaceFullStateInCloud,
   saveDoctorInCloud,
@@ -30,6 +31,12 @@ import {
   SystemState,
 } from './types/allocation';
 import { generateUniquePassword } from './utils/importExport';
+import {
+  applyDangerResetToState,
+  buildDangerResetAuditSummary,
+  DANGER_RESET_OPTIONS,
+  DangerResetMode,
+} from './utils/dangerZone';
 import { localPersistenceAdapter } from './utils/storage';
 
 function makeLog(
@@ -578,6 +585,54 @@ export default function App() {
     }
   };
 
+  const handleExecuteDangerReset = async (
+    mode: DangerResetMode
+  ): Promise<{ ok: boolean; message: string }> => {
+    const prev = stateRef.current;
+    const timestamp = new Date().toISOString();
+    const meta = DANGER_RESET_OPTIONS[mode];
+    const log: AuditLogEntry = {
+      id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      timestamp,
+      actorRole: 'admin',
+      actorName: 'المشرف العام',
+      actionType: meta.actionType,
+      summary: buildDangerResetAuditSummary(
+        mode,
+        prev.doctors.length,
+        prev.specialties.length,
+        timestamp
+      ),
+    };
+
+    try {
+      const cloudRes = await executeDangerResetInCloud(mode, prev.settings, log);
+      setState((curr) => {
+        const next = applyDangerResetToState(curr, mode, log);
+        if (cloudRes.nextSettings) {
+          next.settings = cloudRes.nextSettings;
+        }
+        return next;
+      });
+      setCloudStatus('connected');
+      setCloudStatusDetail('متصل لحظياً بقاعدة بيانات Cloud Firestore');
+      return {
+        ok: true,
+        message: meta.successMessage,
+      };
+    } catch (err) {
+      setCloudStatus('disconnected');
+      setCloudStatusDetail(
+        err instanceof Error ? err.message : 'تعذر تنفيذ عملية المسح في Firestore'
+      );
+      return {
+        ok: false,
+        message:
+          'تعذر تنفيذ عملية إعادة الضبط في قاعدة بيانات Cloud Firestore. تحقق من الاتصال وصلاحيات Firestore وحاول مجدداً.',
+      };
+    }
+  };
+
   const handleNavigate = (section: AppSection) => {
     setActiveSection(section);
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
@@ -642,6 +697,7 @@ export default function App() {
             onOpenPrint={() => setIsPrintOpen(true)}
             onSeedCloudDatabase={handleSeedCloudDatabase}
             onChangeAdminPassword={handleChangeAdminPassword}
+            onExecuteDangerReset={handleExecuteDangerReset}
           />
         )}
       </main>

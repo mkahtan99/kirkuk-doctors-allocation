@@ -85,7 +85,10 @@ export interface AuditLogEntry {
     | 'DOCTOR_SAVED'
     | 'DATA_IMPORTED'
     | 'DATA_EXPORTED'
-    | 'SYSTEM_RESET';
+    | 'SYSTEM_RESET'
+    | 'PREFERENCES_CLEARED'
+    | 'SETTINGS_RESET'
+    | 'FULL_CYCLE_RESET';
   summary: string;
 }
 

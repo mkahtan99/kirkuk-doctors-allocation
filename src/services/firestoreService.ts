@@ -24,6 +24,10 @@ import {
   DEFAULT_ADMIN_PASSWORD,
   resolveAdminPasswordFromDoc,
 } from '../utils/adminAuth';
+import {
+  DangerResetMode,
+  resetAllocationSettingsPreservingPassword,
+} from '../utils/dangerZone';
 
 const COL_DOCTORS = 'doctors';
 const COL_SPECIALTIES = 'specialties';
@@ -635,6 +639,88 @@ export async function replaceFullStateInCloud(
     await commitBatchInChunks(ops);
   } catch (error) {
     logFirestoreError(error, OperationType.WRITE, 'replaceFullStateInCloud');
+    throw error;
+  }
+}
+
+export interface DangerResetCloudResult {
+  updatedDoctorsCount: number;
+  nextSettings: SystemSettings | null;
+}
+
+/**
+ * Executes a Danger Zone reset via Firestore `writeBatch` document updates (`update`),
+ * never calling `deleteDoc` / `batch.delete`, to remain compatible with Firestore rules
+ * and preserve all 142 doctors' identities/GPAs/passwords, 32 specialties, and `adminPassword`.
+ */
+export async function executeDangerResetInCloud(
+  mode: DangerResetMode,
+  currentSettings: SystemSettings,
+  log: AuditLogEntry
+): Promise<DangerResetCloudResult> {
+  try {
+    const ops: BatchOp[] = [];
+    let updatedDoctorsCount = 0;
+    let nextSettings: SystemSettings | null = null;
+
+    if (mode === 'clear_preferences' || mode === 'full_cycle_reset') {
+      const existingDocsSnap = await getDocsFromServer(collection(db, COL_DOCTORS));
+      for (const docSnap of existingDocsSnap.docs) {
+        ops.push({
+          type: 'update',
+          ref: docSnap.ref,
+          data: { preferences: [] },
+        });
+        updatedDoctorsCount++;
+      }
+    }
+
+    if (mode === 'reset_settings' || mode === 'full_cycle_reset') {
+      const systemRef = doc(db, COL_SYSTEM, DOC_SYSTEM_CONFIG);
+      const systemSnap = await getDocFromServer(systemRef);
+      const preservedPassword = systemSnap.exists()
+        ? resolveAdminPasswordFromDoc(systemSnap.data())
+        : resolveAdminPasswordFromDoc({ settings: currentSettings });
+
+      nextSettings = resetAllocationSettingsPreservingPassword({
+        ...currentSettings,
+        adminPassword: preservedPassword,
+      });
+
+      if (systemSnap.exists()) {
+        ops.push({
+          type: 'update',
+          ref: systemRef,
+          data: {
+            adminPassword: nextSettings.adminPassword,
+            settings: nextSettings,
+            tieResolutions: {},
+            updatedAt: new Date().toISOString(),
+          },
+        });
+      } else {
+        ops.push({
+          type: 'set',
+          ref: systemRef,
+          data: serializeSystemConfig(nextSettings, {}),
+        });
+      }
+    }
+
+    ops.push({
+      type: 'set',
+      ref: doc(db, COL_AUDIT_LOGS, log.id),
+      data: serializeAuditLog(log),
+    });
+
+    await commitBatchInChunks(ops);
+
+    return {
+      updatedDoctorsCount,
+      nextSettings,
+    };
+  } catch (error) {
+    logFirestoreError(error, OperationType.UPDATE, `dangerReset:${mode}`);
     throw error;
   }
 }

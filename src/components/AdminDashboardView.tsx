@@ -44,8 +44,10 @@ import {
 import { DoctorEditModal } from './DoctorEditModal';
 import { JsonPasteModal } from './JsonPasteModal';
 import { TestSuitePanel } from './TestSuitePanel';
+import { DangerZonePanel } from './DangerZonePanel';
 import { SeedCloudResult } from '../services/firestoreService';
 import { validateAdminPasswordChange } from '../utils/adminAuth';
+import { DangerResetMode } from '../utils/dangerZone';
 
 interface AdminDashboardViewProps {
   state: SystemState;
@@ -73,9 +75,18 @@ interface AdminDashboardViewProps {
     currentPassword: string,
     newPassword: string
   ) => Promise<{ ok: boolean; error?: string }>;
+  onExecuteDangerReset: (
+    mode: DangerResetMode
+  ) => Promise<{ ok: boolean; message: string }>;
 }
 
-type AdminTab = 'control' | 'doctors' | 'specialties' | 'reports' | 'testsuite';
+type AdminTab =
+  | 'control'
+  | 'doctors'
+  | 'specialties'
+  | 'reports'
+  | 'testsuite'
+  | 'danger';
 
 export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   state,
@@ -100,6 +111,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   onOpenPrint,
   onSeedCloudDatabase,
   onChangeAdminPassword,
+  onExecuteDangerReset,
 }) => {
   const [adminPassInput, setAdminPassInput] = useState('');
   const [loginError, setLoginError] = useState<string | null>(null);
@@ -395,7 +407,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
-            onClick={onLogoutAdmin}
+            onClick={() => {
+              setActiveTab('control');
+              onLogoutAdmin();
+            }}
             className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
           >
             <LogOut className="h-3.5 w-3.5" />
@@ -418,6 +433,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             ['specialties', `الاختصاصات والمقاعد (${state.specialties.length})`],
             ['reports', `التقارير وسجل التدقيق (${state.auditLogs.length})`],
             ['testsuite', 'فحص النظام الآلي (Test Suite)'],
+            ['danger', 'إعادة الضبط والمسح (منطقة خطرة)'],
           ] as const
         ).map(([tabKey, label]) => (
           <button
@@ -425,9 +441,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             type="button"
             onClick={() => setActiveTab(tabKey)}
             className={`rounded-lg px-4 py-2 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
-              activeTab === tabKey
-                ? 'bg-slate-900 text-white'
-                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+              tabKey === 'danger'
+                ? activeTab === 'danger'
+                  ? 'bg-red-700 text-white'
+                  : 'text-red-700 hover:bg-red-50 hover:text-red-900'
+                : activeTab === tabKey
+                  ? 'bg-slate-900 text-white'
+                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
             }`}
           >
             {label}
@@ -1514,6 +1534,15 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           hasSubmissionHandler={typeof onToggleSubmission === 'function'}
           hasFinalizeHandler={typeof onToggleFinalized === 'function'}
           hasPrintHandler={typeof onOpenPrint === 'function'}
+        />
+      )}
+
+      {activeTab === 'danger' && (
+        <DangerZonePanel
+          state={state}
+          onVerifyAdminPassword={onVerifyAdminLogin}
+          onExecuteDangerReset={onExecuteDangerReset}
+          onNotice={setStatusNotice}
         />
       )}
 
