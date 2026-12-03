@@ -22,6 +22,7 @@ import {
   LogOut,
   Upload,
   CloudUpload,
+  RefreshCw,
 } from 'lucide-react';
 import {
   ALL_SPECIALTY_TAGS,
@@ -45,7 +46,7 @@ import { DoctorEditModal } from './DoctorEditModal';
 import { JsonPasteModal } from './JsonPasteModal';
 import { TestSuitePanel } from './TestSuitePanel';
 import { DangerZonePanel } from './DangerZonePanel';
-import { SeedCloudResult } from '../services/firestoreService';
+import { SeedCloudResult, SyncMissingDoctorsResult } from '../services/firestoreService';
 import { validateAdminPasswordChange } from '../utils/adminAuth';
 import { DangerResetMode } from '../utils/dangerZone';
 
@@ -71,6 +72,7 @@ interface AdminDashboardViewProps {
   onResetToDefaults: () => void;
   onOpenPrint: () => void;
   onSeedCloudDatabase: () => Promise<SeedCloudResult>;
+  onSyncMissingDoctors: () => Promise<SyncMissingDoctorsResult>;
   onChangeAdminPassword: (
     currentPassword: string,
     newPassword: string
@@ -110,6 +112,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   onResetToDefaults,
   onOpenPrint,
   onSeedCloudDatabase,
+  onSyncMissingDoctors,
   onChangeAdminPassword,
   onExecuteDangerReset,
 }) => {
@@ -118,6 +121,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [isVerifyingLogin, setIsVerifyingLogin] = useState(false);
   const [activeTab, setActiveTab] = useState<AdminTab>('control');
   const [isSeedingCloud, setIsSeedingCloud] = useState(false);
+  const [isSyncingDoctors, setIsSyncingDoctors] = useState(false);
 
   // Change Admin Password card state
   const [currentAdminPwd, setCurrentAdminPwd] = useState('');
@@ -352,7 +356,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
   // Filtered doctors list
   const filteredDoctors = [...state.doctors]
-    .sort((a, b) => a.seq - b.seq)
+    .sort((a, b) => b.gpa - a.gpa || a.seq - b.seq)
     .filter((doc) => {
       const alloc = allocation.byDoctorId[doc.id];
       if (docStatusFilter !== 'all' && alloc?.status !== docStatusFilter) {
@@ -869,12 +873,44 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 استيراد البيانات والنسخ الاحتياطي (JSON / Excel)
               </h2>
               <p className="text-xs text-slate-500">
-                يمكنك لصق مصفوفة الـ 142 طبيباً بصيغة JSON مباشرة أو استيرادها من ملف Excel، مع
-                إمكانية أخذ نسخة احتياطية كاملة للنظام.
+                يمكنك لصق مصفوفة الـ 143 طبيباً بصيغة JSON مباشرة أو استيرادها من ملف Excel، مع
+                إمكانية أخذ نسخة احتياطية كاملة للنظام أو مزامنة الأطباء الجدد دون المساس برغبات
+                وكلمات مرور الأطباء الحاليين.
               </p>
             </div>
 
             <div className="flex flex-wrap gap-3">
+              <button
+                type="button"
+                disabled={isSyncingDoctors}
+                onClick={async () => {
+                  setIsSyncingDoctors(true);
+                  try {
+                    const res = await onSyncMissingDoctors();
+                    setStatusNotice({
+                      type: 'success',
+                      text:
+                        res.addedCount === 0
+                          ? `جميع الأطباء موجودون بالفعل في Firestore (${res.totalDoctorsInCloud} طبيباً) — لم تُعدل أي بيانات حالية.`
+                          : `تمت إضافة (${res.addedCount}) طبيب جديد إلى Firestore: ${res.addedDoctorNames.join('، ')} دون المساس برغبات أو كلمات مرور الأطباء الحاليين (الإجمالي السحابي: ${res.totalDoctorsInCloud}).`,
+                    });
+                  } catch (err) {
+                    setStatusNotice({
+                      type: 'error',
+                      text: `تعذر مزامنة الأطباء الجدد مع Firestore: ${err instanceof Error ? err.message : 'تحقق من الاتصال وصلاحيات Firestore'}.`,
+                    });
+                  } finally {
+                    setIsSyncingDoctors(false);
+                  }
+                }}
+                className="inline-flex items-center gap-2 rounded-lg bg-teal-800 px-4 py-2.5 text-xs font-semibold text-white hover:bg-teal-900 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-4 w-4 ${isSyncingDoctors ? 'animate-spin' : ''}`} />
+                <span>
+                  {isSyncingDoctors ? 'جارٍ فحص ومزامنة الأطباء...' : 'مزامنة الأطباء الجدد'}
+                </span>
+              </button>
+
               <button
                 type="button"
                 disabled={isSeedingCloud}
@@ -904,7 +940,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 <span>
                   {isSeedingCloud
                     ? 'جارٍ الرفع إلى السحابة...'
-                    : 'رفع البيانات الأولية (142 طبيباً و32 اختصاصاً) إلى السحابة'}
+                    : 'رفع البيانات الأولية (143 طبيباً و32 اختصاصاً) إلى السحابة'}
                 </span>
               </button>
 
@@ -977,7 +1013,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                       setConfirmReset(false);
                       setStatusNotice({
                         type: 'success',
-                        text: 'تمت استعادة البيانات الأساسية الافتراضية (32 اختصاصاً و142 طبيباً).',
+                        text: 'تمت استعادة البيانات الأساسية الافتراضية (32 اختصاصاً و143 طبيباً).',
                       });
                     }}
                     className="rounded bg-red-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-800"

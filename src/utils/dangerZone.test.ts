@@ -37,7 +37,7 @@ test('clearDoctorsPreferencesOnly resets preferences while preserving all 142 do
 
   const cleared = clearDoctorsPreferencesOnly(base.doctors);
 
-  assert.equal(cleared.length, 142);
+  assert.equal(cleared.length, 143);
   assert.equal(cleared[0].preferences.length, 0);
   assert.equal(cleared[5].preferences.length, 0);
   assert.equal(cleared[0].fullName, base.doctors[0].fullName);
@@ -73,11 +73,11 @@ test('applyDangerResetToState handles clear_preferences without touching setting
 
   const log = makeDummyLog(
     'PREFERENCES_CLEARED',
-    buildDangerResetAuditSummary('clear_preferences', 142, 32, '2026-12-03T12:00:00.000Z')
+    buildDangerResetAuditSummary('clear_preferences', 143, 32, '2026-12-03T12:00:00.000Z')
   );
   const next = applyDangerResetToState(state, 'clear_preferences', log);
 
-  assert.equal(next.doctors.length, 142);
+  assert.equal(next.doctors.length, 143);
   assert.equal(next.doctors[0].preferences.length, 0);
   assert.equal(next.settings.submissionOpen, false);
   assert.equal(next.settings.adminPassword, 'MyCustomPassword');
@@ -96,7 +96,7 @@ test('applyDangerResetToState handles reset_settings without clearing doctor pre
 
   const log = makeDummyLog(
     'SETTINGS_RESET',
-    buildDangerResetAuditSummary('reset_settings', 142, 32, '2026-12-03T12:00:00.000Z')
+    buildDangerResetAuditSummary('reset_settings', 143, 32, '2026-12-03T12:00:00.000Z')
   );
   const next = applyDangerResetToState(state, 'reset_settings', log);
 
@@ -109,7 +109,7 @@ test('applyDangerResetToState handles reset_settings without clearing doctor pre
   assert.equal(next.auditLogs[0].actionType, 'SETTINGS_RESET');
 });
 
-test('applyDangerResetToState handles full_cycle_reset cleanly while keeping 142 doctors, 32 specialties, and adminPassword', () => {
+test('applyDangerResetToState handles full_cycle_reset cleanly while keeping 143 doctors, 32 specialties, and adminPassword', () => {
   const state = createInitialSystemState();
   state.doctors[0].preferences = ['spec_01'];
   state.doctors[2].preferences = ['spec_02'];
@@ -121,11 +121,11 @@ test('applyDangerResetToState handles full_cycle_reset cleanly while keeping 142
 
   const log = makeDummyLog(
     'FULL_CYCLE_RESET',
-    buildDangerResetAuditSummary('full_cycle_reset', 142, 32, '2026-12-03T12:00:00.000Z')
+    buildDangerResetAuditSummary('full_cycle_reset', 143, 32, '2026-12-03T12:00:00.000Z')
   );
   const next = applyDangerResetToState(state, 'full_cycle_reset', log);
 
-  assert.equal(next.doctors.length, 142);
+  assert.equal(next.doctors.length, 143);
   assert.equal(next.specialties.length, 32);
   assert.equal(next.doctors.every((d) => d.preferences.length === 0), true);
   assert.equal(next.doctors[0].fullName, state.doctors[0].fullName);

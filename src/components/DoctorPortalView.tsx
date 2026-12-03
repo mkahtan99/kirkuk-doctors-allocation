@@ -74,7 +74,7 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
   );
 
   const sortedDoctors = useMemo(
-    () => [...doctors].sort((a, b) => a.seq - b.seq),
+    () => [...doctors].sort((a, b) => b.gpa - a.gpa || a.seq - b.seq),
     [doctors]
   );
 

@@ -28,6 +28,7 @@ import {
   DangerResetMode,
   resetAllocationSettingsPreservingPassword,
 } from '../utils/dangerZone';
+import { findMissingSeedDoctors } from '../utils/doctorSync';
 
 const COL_DOCTORS = 'doctors';
 const COL_SPECIALTIES = 'specialties';
@@ -120,7 +121,7 @@ export interface SeedCloudResult {
 
 /**
  * Smart Seed / Upsert Missing:
- * Uses deterministic document IDs (`doc_001`..`doc_142`, `spec_01`..`spec_32`, `system/config`)
+ * Uses deterministic document IDs (`doc_001`..`doc_143`, `spec_01`..`spec_32`, `system/config`)
  * so re-running never creates duplicates and never overwrites already-saved doctor preferences.
  */
 export async function seedInitialDataToFirestore(options?: {
@@ -213,6 +214,91 @@ export async function seedInitialDataToFirestore(options?: {
     logFirestoreError(error, OperationType.WRITE, 'seedInitialDataToFirestore');
     throw error;
   }
+}
+
+export interface SyncMissingDoctorsResult {
+  addedCount: number;
+  addedDoctorNames: string[];
+  totalDoctorsInCloud: number;
+}
+
+let syncMissingInFlight: Promise<SyncMissingDoctorsResult> | null = null;
+
+/**
+ * Checks live Firestore `doctors` collection against seed doctors by normalized name
+ * and inserts ONLY genuinely missing doctors without modifying or deleting any existing records.
+ */
+export async function syncMissingSeedDoctorsToFirestore(options?: {
+  actorName?: string;
+  actorRole?: AuditLogEntry['actorRole'];
+}): Promise<SyncMissingDoctorsResult> {
+  if (syncMissingInFlight) {
+    return syncMissingInFlight;
+  }
+
+  const actorName = options?.actorName ?? 'النظام الإلكتروني';
+  const actorRole = options?.actorRole ?? 'system';
+
+  syncMissingInFlight = (async (): Promise<SyncMissingDoctorsResult> => {
+    try {
+      const existingDocsSnap = await getDocsFromServer(collection(db, COL_DOCTORS));
+      if (existingDocsSnap.empty) {
+        return {
+          addedCount: 0,
+          addedDoctorNames: [],
+          totalDoctorsInCloud: 0,
+        };
+      }
+
+      const existingDoctors = existingDocsSnap.docs.map((d) => d.data() as Doctor);
+      const seed = createInitialSystemState();
+      const missingDoctors = findMissingSeedDoctors(existingDoctors, seed.doctors);
+
+      if (missingDoctors.length === 0) {
+        return {
+          addedCount: 0,
+          addedDoctorNames: [],
+          totalDoctorsInCloud: existingDoctors.length,
+        };
+      }
+
+      const ops: BatchOp[] = missingDoctors.map((docItem) => ({
+        type: 'set',
+        ref: doc(db, COL_DOCTORS, docItem.id),
+        data: serializeDoctor(docItem),
+      }));
+
+      const namesSummary = missingDoctors.map((d) => d.fullName).join('، ');
+      const syncLog: AuditLogEntry = {
+        id: `log_sync_doctors_${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        actorRole,
+        actorName,
+        actionType: 'DOCTOR_SAVED',
+        summary: `مزامنة تلقائية للأطباء الجدد: تمت إضافة (${missingDoctors.length}) طبيباً إلى Firestore (${namesSummary}) دون المساس ببيانات الأطباء الحاليين.`,
+      };
+      ops.push({
+        type: 'set',
+        ref: doc(db, COL_AUDIT_LOGS, syncLog.id),
+        data: serializeAuditLog(syncLog),
+      });
+
+      await commitBatchInChunks(ops);
+
+      return {
+        addedCount: missingDoctors.length,
+        addedDoctorNames: missingDoctors.map((d) => d.fullName),
+        totalDoctorsInCloud: existingDoctors.length + missingDoctors.length,
+      };
+    } catch (error) {
+      logFirestoreError(error, OperationType.WRITE, 'syncMissingSeedDoctorsToFirestore');
+      throw error;
+    } finally {
+      syncMissingInFlight = null;
+    }
+  })();
+
+  return syncMissingInFlight;
 }
 
 export interface FirestoreSyncCallbacks {
@@ -651,7 +737,7 @@ export interface DangerResetCloudResult {
 /**
  * Executes a Danger Zone reset via Firestore `writeBatch` document updates (`update`),
  * never calling `deleteDoc` / `batch.delete`, to remain compatible with Firestore rules
- * and preserve all 142 doctors' identities/GPAs/passwords, 32 specialties, and `adminPassword`.
+ * and preserve all 143 doctors' identities/GPAs/passwords, 32 specialties, and `adminPassword`.
  */
 export async function executeDangerResetInCloud(
   mode: DangerResetMode,

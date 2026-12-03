@@ -68,6 +68,7 @@ export function runSystemTestSuite(
   const requiredTargets = [
     { fullName: 'ابراهيم محمد ابوبكر محمود', gpa: 76.3036 },
     { fullName: 'يحيى عمر عباس احمد', gpa: 64.0191 },
+    { fullName: 'حراء زياد ادريس حسين', gpa: 59.568 },
     { fullName: 'ديلان رمضان مصطفى نوري', gpa: 52.18 },
   ];
 
@@ -87,7 +88,7 @@ export function runSystemTestSuite(
 
   const allTargetsOk = foundTargets.every((t) => t.found && t.exactGpaMatch);
   const test1Passed =
-    doctorCount === 142 && specCount === 32 && totalSeats === 140 && allTargetsOk;
+    doctorCount === 143 && specCount === 32 && totalSeats === 140 && allTargetsOk;
 
   results.push({
     id: 'test_data_integrity',
@@ -95,13 +96,13 @@ export function runSystemTestSuite(
     title: 'فحص سلامة البيانات',
     passed: test1Passed,
     summary: test1Passed
-      ? 'جميع الأرقام مطابقة: 142 طبيباً، 32 اختصاصاً، 140 مقعداً، والأسماء الثلاثة بمعدلاتها الدقيقة.'
-      : `تباين في البيانات الحالية: الأطباء ${doctorCount}/142، الاختصاصات ${specCount}/32، المقاعد ${totalSeats}/140.`,
+      ? 'جميع الأرقام مطابقة: 143 طبيباً، 32 اختصاصاً، 140 مقعداً، والأسماء المطلوبة بمعدلاتها الدقيقة.'
+      : `تباين في البيانات الحالية: الأطباء ${doctorCount}/143، الاختصاصات ${specCount}/32، المقاعد ${totalSeats}/140.`,
     metrics: [
       {
         label: 'إجمالي الأطباء',
-        value: `${doctorCount} / 142`,
-        ok: doctorCount === 142,
+        value: `${doctorCount} / 143`,
+        ok: doctorCount === 143,
       },
       {
         label: 'عدد الاختصاصات',
@@ -253,7 +254,7 @@ export function runSystemTestSuite(
   });
 
   // -------------------------------------------------------------------------
-  // 4. فحص فائض الأطباء (142 طبيباً مقابل 140 مقعداً)
+  // 4. فحص فائض الأطباء (143 طبيباً مقابل 140 مقعداً)
   // -------------------------------------------------------------------------
   const simSpecsSurplus: Specialty[] = INITIAL_SPECIALTIES.map((s) => ({
     ...s,
@@ -261,34 +262,35 @@ export function runSystemTestSuite(
   }));
   const activeSpecIds = simSpecsSurplus.filter((s) => s.seats > 0).map((s) => s.id);
   const surplusDoctors: Doctor[] = [];
-  for (let i = 1; i <= 142; i++) {
+  for (let i = 1; i <= 143; i++) {
     const gpa = Math.round((95.0 - (i - 1) * 0.25) * 1000) / 1000;
     surplusDoctors.push(makeSimDoctor(`surplus_${i}`, i, gpa, activeSpecIds));
   }
 
   const resSurplus = runGlobalAllocation(simSpecsSurplus, surplusDoctors);
-  const lastTwoInWaitlist =
+  const lastThreeInWaitlist =
     resSurplus.byDoctorId['surplus_141']?.status === 'waitlist' &&
-    resSurplus.byDoctorId['surplus_142']?.status === 'waitlist';
+    resSurplus.byDoctorId['surplus_142']?.status === 'waitlist' &&
+    resSurplus.byDoctorId['surplus_143']?.status === 'waitlist';
   const test4Passed =
     resSurplus.totalSeats === 140 &&
     resSurplus.filledSeats === 140 &&
-    resSurplus.waitlistDoctorIds.length === 2 &&
-    lastTwoInWaitlist;
+    resSurplus.waitlistDoctorIds.length === 3 &&
+    lastThreeInWaitlist;
 
   results.push({
     id: 'test_surplus_capacity',
     number: 4,
-    title: 'فحص فائض الأطباء (142 طبيباً مقابل 140 مقعداً)',
+    title: 'فحص فائض الأطباء (143 طبيباً مقابل 140 مقعداً)',
     passed: test4Passed,
     summary: test4Passed
-      ? 'الحد الأقصى للمقبولين = 140 طبيباً بالضبط، وآخر طبيبين (#141 و #142) ظهرا في قائمة الانتظار / لم يُرشّح.'
-      : 'تجاوز عدد المقبولين السعة الكلية أو لم يظهر الطبيبان الأخيران في قائمة الانتظار.',
+      ? 'الحد الأقصى للمقبولين = 140 طبيباً بالضبط، وآخر 3 أطباء (#141، #142، #143) ظهروا في قائمة الانتظار / لم يُرشّح.'
+      : 'تجاوز عدد المقبولين السعة الكلية أو لم يظهر الأطباء الأخيرون في قائمة الانتظار.',
     metrics: [
       {
         label: 'إجمالي المتقدمين في المحاكاة',
-        value: '142 طبيباً',
-        ok: surplusDoctors.length === 142,
+        value: '143 طبيباً',
+        ok: surplusDoctors.length === 143,
       },
       {
         label: 'عدد المقبولين الفعلي',
@@ -298,12 +300,12 @@ export function runSystemTestSuite(
       {
         label: 'عدد الأطباء في قائمة الانتظار',
         value: `${resSurplus.waitlistDoctorIds.length} أطباء`,
-        ok: resSurplus.waitlistDoctorIds.length === 2,
+        ok: resSurplus.waitlistDoctorIds.length === 3,
       },
       {
-        label: 'حالة آخر طبيبين (#141، #142)',
-        value: lastTwoInWaitlist ? 'قائمة انتظار / لم يُرشّح' : 'حالة غير متوقعة',
-        ok: lastTwoInWaitlist,
+        label: 'حالة آخر 3 أطباء (#141، #142، #143)',
+        value: lastThreeInWaitlist ? 'قائمة انتظار / لم يُرشّح' : 'حالة غير متوقعة',
+        ok: lastThreeInWaitlist,
       },
     ],
   });

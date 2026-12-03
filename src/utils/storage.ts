@@ -1,5 +1,6 @@
 import { createInitialSystemState } from '../data/seedData';
 import { SystemState } from '../types/allocation';
+import { mergeMissingSeedDoctors } from './doctorSync';
 
 const STORAGE_KEY = 'kirkuk_medical_allocation_state_v3';
 const LEGACY_V2_KEY = 'kirkuk_medical_allocation_state_v2';
@@ -57,6 +58,16 @@ export const localPersistenceAdapter: PersistenceAdapter = {
       const parsed = JSON.parse(raw) as SystemState;
       if (!Array.isArray(parsed.specialties) || !Array.isArray(parsed.doctors)) {
         return createInitialSystemState();
+      }
+      const seed = createInitialSystemState();
+      const merged = mergeMissingSeedDoctors(parsed.doctors, seed.doctors);
+      if (merged.added.length > 0) {
+        const updatedState: SystemState = {
+          ...parsed,
+          doctors: merged.doctors,
+        };
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(updatedState));
+        return updatedState;
       }
       return parsed;
     } catch {

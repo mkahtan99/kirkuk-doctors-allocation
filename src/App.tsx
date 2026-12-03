@@ -19,6 +19,8 @@ import {
   SeedCloudResult,
   seedInitialDataToFirestore,
   subscribeToFirestoreState,
+  SyncMissingDoctorsResult,
+  syncMissingSeedDoctorsToFirestore,
   updateSpecialtyInCloud,
   updateSystemConfigInCloud,
   verifyAdminPasswordFromFirestore,
@@ -108,6 +110,10 @@ export default function App() {
       try {
         await seedInitialDataToFirestore({
           onlyIfCompletelyEmpty: true,
+          actorName: 'النظام الإلكتروني',
+        });
+        await syncMissingSeedDoctorsToFirestore({
+          actorRole: 'system',
           actorName: 'النظام الإلكتروني',
         });
       } catch (err) {
@@ -514,6 +520,24 @@ export default function App() {
     }
   };
 
+  const handleSyncMissingDoctors = async (): Promise<SyncMissingDoctorsResult> => {
+    try {
+      const result = await syncMissingSeedDoctorsToFirestore({
+        actorRole: 'admin',
+        actorName: 'المشرف العام',
+      });
+      setCloudStatus('connected');
+      setCloudStatusDetail('متصل لحظياً بقاعدة بيانات Cloud Firestore');
+      return result;
+    } catch (err) {
+      setCloudStatus('disconnected');
+      setCloudStatusDetail(
+        err instanceof Error ? err.message : 'تعذر مزامنة الأطباء الجدد في Firestore'
+      );
+      throw err;
+    }
+  };
+
   const handleVerifyAdminLogin = async (enteredPassword: string): Promise<boolean> => {
     const result = await verifyAdminPasswordFromFirestore(
       enteredPassword,
@@ -696,6 +720,7 @@ export default function App() {
             onResetToDefaults={handleResetToDefaults}
             onOpenPrint={() => setIsPrintOpen(true)}
             onSeedCloudDatabase={handleSeedCloudDatabase}
+            onSyncMissingDoctors={handleSyncMissingDoctors}
             onChangeAdminPassword={handleChangeAdminPassword}
             onExecuteDangerReset={handleExecuteDangerReset}
           />

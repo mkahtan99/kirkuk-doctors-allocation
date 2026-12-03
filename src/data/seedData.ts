@@ -50,6 +50,7 @@ export const INITIAL_SPECIALTIES: Specialty[] = [
 
 interface RawDoctorRecord {
   rank: number;
+  accountNum?: number;
   fullName: string;
   gpa: number;
   gender: DoctorGender;
@@ -179,28 +180,29 @@ const RAW_DOCTORS_DATA: RawDoctorRecord[] = [
   { rank: 118, fullName: 'حسين عبد النبي شكور محمد', gpa: 59.9656, gender: 'ذكر', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
   { rank: 119, fullName: 'محمد مزاحم جاسم توفيق', gpa: 59.6947, gender: 'ذكر', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
   { rank: 120, fullName: 'ريژين علي عبدالله امين', gpa: 59.6262, gender: 'أنثى', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
-  { rank: 121, fullName: 'دنيا احمد خالد عيسى', gpa: 59.502, gender: 'أنثى', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
-  { rank: 122, fullName: 'شاد شوان عبدالله فرج', gpa: 59.27, gender: 'ذكر', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
-  { rank: 123, fullName: 'سندس ميران علي احمد', gpa: 59.1734, gender: 'أنثى', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
-  { rank: 124, fullName: 'غدير ادريس قاسم كاظم', gpa: 59.1526, gender: 'أنثى', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
-  { rank: 125, fullName: 'فاطمه احمد خضير ساجت', gpa: 58.96, gender: 'أنثى', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
-  { rank: 126, fullName: 'عبد الرحمن عبود شهاب حمد', gpa: 58.8376, gender: 'ذكر', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
-  { rank: 127, fullName: 'اية طارق رشيد شريف', gpa: 58.7967, gender: 'أنثى', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
-  { rank: 128, fullName: 'شه بول طه علي محمد', gpa: 58.6205, gender: 'ذكر', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
-  { rank: 129, fullName: 'الاء اكرم فخرالدين خليفه', gpa: 58.23, gender: 'أنثى', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
-  { rank: 130, fullName: 'اسيا عادل نايف سالم', gpa: 58.22915, gender: 'أنثى', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
-  { rank: 131, fullName: 'ضحى حسين علي محمد', gpa: 58.006, gender: 'أنثى', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
-  { rank: 132, fullName: 'ملاك اسكندر زين العابدين محمد', gpa: 57.6994, gender: 'أنثى', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
-  { rank: 133, fullName: 'عامر خالد حمد حمادة', gpa: 57.203, gender: 'ذكر', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
-  { rank: 134, fullName: 'ديرين زرار احمد ابراهيم', gpa: 57.0056, gender: 'أنثى', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
-  { rank: 135, fullName: 'ساوين خورشيد قادر حسن', gpa: 56.9142, gender: 'أنثى', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
-  { rank: 136, fullName: 'فاطمة حازم خليل توفيق', gpa: 56.74501, gender: 'أنثى', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
-  { rank: 137, fullName: 'احمد فرمان بهرام عارف', gpa: 56.6962, gender: 'ذكر', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
-  { rank: 138, fullName: 'دياري صديق محمود احمد', gpa: 54.5184, gender: 'ذكر', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
-  { rank: 139, fullName: 'ظلال محمود حسين احمد', gpa: 54.4479, gender: 'أنثى', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
-  { rank: 140, fullName: 'ديلان رمضان مصطفى نوري', gpa: 52.18, gender: 'أنثى', residence: 'كركوك', workplace: 'غير منظم', notes: 'مضاف من قائمة غير المنظمين' },
-  { rank: 141, fullName: 'مريم هشام عزالدين سليمان', gpa: 51.86, gender: 'أنثى', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
-  { rank: 142, fullName: 'لارا عبد الوهاب عمر محمد', gpa: 51.09, gender: 'أنثى', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
+  { rank: 121, accountNum: 143, fullName: 'حراء زياد ادريس حسين', gpa: 59.568, gender: 'أنثى', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
+  { rank: 122, accountNum: 121, fullName: 'دنيا احمد خالد عيسى', gpa: 59.502, gender: 'أنثى', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
+  { rank: 123, accountNum: 122, fullName: 'شاد شوان عبدالله فرج', gpa: 59.27, gender: 'ذكر', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
+  { rank: 124, accountNum: 123, fullName: 'سندس ميران علي احمد', gpa: 59.1734, gender: 'أنثى', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
+  { rank: 125, accountNum: 124, fullName: 'غدير ادريس قاسم كاظم', gpa: 59.1526, gender: 'أنثى', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
+  { rank: 126, accountNum: 125, fullName: 'فاطمه احمد خضير ساجت', gpa: 58.96, gender: 'أنثى', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
+  { rank: 127, accountNum: 126, fullName: 'عبد الرحمن عبود شهاب حمد', gpa: 58.8376, gender: 'ذكر', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
+  { rank: 128, accountNum: 127, fullName: 'اية طارق رشيد شريف', gpa: 58.7967, gender: 'أنثى', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
+  { rank: 129, accountNum: 128, fullName: 'شه بول طه علي محمد', gpa: 58.6205, gender: 'ذكر', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
+  { rank: 130, accountNum: 129, fullName: 'الاء اكرم فخرالدين خليفه', gpa: 58.23, gender: 'أنثى', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
+  { rank: 131, accountNum: 130, fullName: 'اسيا عادل نايف سالم', gpa: 58.22915, gender: 'أنثى', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
+  { rank: 132, accountNum: 131, fullName: 'ضحى حسين علي محمد', gpa: 58.006, gender: 'أنثى', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
+  { rank: 133, accountNum: 132, fullName: 'ملاك اسكندر زين العابدين محمد', gpa: 57.6994, gender: 'أنثى', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
+  { rank: 134, accountNum: 133, fullName: 'عامر خالد حمد حمادة', gpa: 57.203, gender: 'ذكر', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
+  { rank: 135, accountNum: 134, fullName: 'ديرين زرار احمد ابراهيم', gpa: 57.0056, gender: 'أنثى', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
+  { rank: 136, accountNum: 135, fullName: 'ساوين خورشيد قادر حسن', gpa: 56.9142, gender: 'أنثى', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
+  { rank: 137, accountNum: 136, fullName: 'فاطمة حازم خليل توفيق', gpa: 56.74501, gender: 'أنثى', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
+  { rank: 138, accountNum: 137, fullName: 'احمد فرمان بهرام عارف', gpa: 56.6962, gender: 'ذكر', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
+  { rank: 139, accountNum: 138, fullName: 'دياري صديق محمود احمد', gpa: 54.5184, gender: 'ذكر', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
+  { rank: 140, accountNum: 139, fullName: 'ظلال محمود حسين احمد', gpa: 54.4479, gender: 'أنثى', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
+  { rank: 141, accountNum: 140, fullName: 'ديلان رمضان مصطفى نوري', gpa: 52.18, gender: 'أنثى', residence: 'كركوك', workplace: 'غير منظم', notes: 'مضاف من قائمة غير المنظمين' },
+  { rank: 142, accountNum: 141, fullName: 'مريم هشام عزالدين سليمان', gpa: 51.86, gender: 'أنثى', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
+  { rank: 143, accountNum: 142, fullName: 'لارا عبد الوهاب عمر محمد', gpa: 51.09, gender: 'أنثى', residence: 'كركوك', workplace: 'دائرة صحة كركوك', notes: '' },
 ];
 
 function deterministicPassword(seq: number): string {
@@ -215,7 +217,8 @@ function deterministicPassword(seq: number): string {
 }
 
 export const INITIAL_DOCTORS: Doctor[] = RAW_DOCTORS_DATA.map((rec) => {
-  const padded = String(rec.rank).padStart(3, '0');
+  const accountIndex = rec.accountNum ?? rec.rank;
+  const padded = String(accountIndex).padStart(3, '0');
   return {
     id: `doc_${padded}`,
     seq: rec.rank,
@@ -226,7 +229,7 @@ export const INITIAL_DOCTORS: Doctor[] = RAW_DOCTORS_DATA.map((rec) => {
     workplace: rec.workplace,
     notes: rec.notes,
     username: `doc${padded}`,
-    password: deterministicPassword(rec.rank),
+    password: deterministicPassword(accountIndex),
     preferences: [],
   };
 });
