@@ -28,6 +28,7 @@ import {
   MAX_DOCTOR_PREFERENCES,
   MIN_DOCTOR_PREFERENCES,
 } from '../utils/allocationViews';
+import { buildDynamicRankMap, sortDoctorsByGpaDesc } from '../utils/doctorRanking';
 
 interface DoctorPortalViewProps {
   doctors: Doctor[];
@@ -74,7 +75,12 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
   );
 
   const sortedDoctors = useMemo(
-    () => [...doctors].sort((a, b) => b.gpa - a.gpa || a.seq - b.seq),
+    () => sortDoctorsByGpaDesc(doctors),
+    [doctors]
+  );
+
+  const dynamicRankByDoctorId = useMemo(
+    () => buildDynamicRankMap(doctors),
     [doctors]
   );
 
@@ -92,9 +98,10 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
     const qNorm = normalizeArabicSearch(raw);
     return sortedDoctors.filter((d) => {
       const nameNorm = normalizeArabicSearch(d.fullName);
-      return nameNorm.includes(qNorm) || String(d.seq) === raw;
+      const dynRank = dynamicRankByDoctorId.get(d.id) ?? d.seq;
+      return nameNorm.includes(qNorm) || String(dynRank) === raw;
     });
-  }, [sortedDoctors, doctorQuery, selectedDoctor]);
+  }, [sortedDoctors, doctorQuery, selectedDoctor, dynamicRankByDoctorId]);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -348,7 +355,7 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
                           >
                             <span className="truncate">{doc.fullName}</span>
                             <span className="font-mono-tabular shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-500">
-                              #{doc.seq}
+                              #{dynamicRankByDoctorId.get(doc.id) ?? idx + 1}
                             </span>
                           </button>
                         </li>
@@ -474,7 +481,7 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
           <div>
             <p className="text-[11px] font-medium text-slate-500">التسلسل</p>
             <p className="font-mono-tabular mt-0.5 text-sm font-bold text-slate-900">
-              #{currentDoctor.seq}
+              #{dynamicRankByDoctorId.get(currentDoctor.id) ?? currentDoctor.seq}
             </p>
           </div>
           <div>

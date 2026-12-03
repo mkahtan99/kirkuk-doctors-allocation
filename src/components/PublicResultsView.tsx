@@ -20,6 +20,7 @@ import {
 import { getTagStyle } from '../data/seedData';
 import { exportResultsExcel } from '../utils/importExport';
 import { getCompletedDoctorsSorted } from '../utils/allocationViews';
+import { buildDynamicRankMap, sortDoctorsByGpaDesc } from '../utils/doctorRanking';
 
 interface PublicResultsViewProps {
   specialties: Specialty[];
@@ -46,6 +47,10 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
   const [collapsedSpecIds, setCollapsedSpecIds] = useState<Record<string, boolean>>({});
 
   const doctorMap = useMemo(() => new Map(doctors.map((d) => [d.id, d])), [doctors]);
+  const dynamicRankByDoctorId = useMemo(
+    () => buildDynamicRankMap(doctors),
+    [doctors]
+  );
 
   const query = searchQuery.trim().toLowerCase();
 
@@ -65,9 +70,10 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
         const matchesDoctor = acceptedIds.some((id) => {
           const doc = doctorMap.get(id);
           if (!doc) return false;
+          const dynRank = dynamicRankByDoctorId.get(doc.id) ?? doc.seq;
           return (
             doc.fullName.toLowerCase().includes(query) ||
-            String(doc.seq).includes(query) ||
+            String(dynRank).includes(query) ||
             doc.workplace.toLowerCase().includes(query)
           );
         });
@@ -76,22 +82,21 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
 
       return true;
     });
-  }, [specialties, allocation, seatFilter, tagFilter, query, doctorMap]);
+  }, [specialties, allocation, seatFilter, tagFilter, query, doctorMap, dynamicRankByDoctorId]);
 
   const sortedDoctorsForTable = useMemo(() => {
-    return [...doctors]
-      .sort((a, b) => b.gpa - a.gpa || a.seq - b.seq)
-      .filter((doc) => {
-        if (!query) return true;
-        const alloc = allocation.byDoctorId[doc.id];
-        return (
-          doc.fullName.toLowerCase().includes(query) ||
-          String(doc.seq).includes(query) ||
-          doc.workplace.toLowerCase().includes(query) ||
-          (alloc?.specialtyName?.toLowerCase().includes(query) ?? false)
-        );
-      });
-  }, [doctors, allocation, query]);
+    return sortDoctorsByGpaDesc(doctors).filter((doc) => {
+      if (!query) return true;
+      const alloc = allocation.byDoctorId[doc.id];
+      const dynRank = dynamicRankByDoctorId.get(doc.id) ?? doc.seq;
+      return (
+        doc.fullName.toLowerCase().includes(query) ||
+        String(dynRank).includes(query) ||
+        doc.workplace.toLowerCase().includes(query) ||
+        (alloc?.specialtyName?.toLowerCase().includes(query) ?? false)
+      );
+    });
+  }, [doctors, allocation, query, dynamicRankByDoctorId]);
 
   const { totalCompletedCount, filteredCompleted: completedDoctorsForTable } = useMemo(
     () => getCompletedDoctorsSorted(doctors, allocation, searchQuery),
@@ -100,18 +105,18 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
 
   const filteredWaitlist = useMemo(() => {
     const ids = [...allocation.tiePendingDoctorIds, ...allocation.waitlistDoctorIds];
-    return ids
-      .map((id) => doctorMap.get(id))
-      .filter((d): d is Doctor => Boolean(d))
-      .filter((doc) => {
-        if (!query) return true;
-        return (
-          doc.fullName.toLowerCase().includes(query) ||
-          String(doc.seq).includes(query) ||
-          doc.workplace.toLowerCase().includes(query)
-        );
-      });
-  }, [allocation, doctorMap, query]);
+    return sortDoctorsByGpaDesc(
+      ids.map((id) => doctorMap.get(id)).filter((d): d is Doctor => Boolean(d))
+    ).filter((doc) => {
+      if (!query) return true;
+      const dynRank = dynamicRankByDoctorId.get(doc.id) ?? doc.seq;
+      return (
+        doc.fullName.toLowerCase().includes(query) ||
+        String(dynRank).includes(query) ||
+        doc.workplace.toLowerCase().includes(query)
+      );
+    });
+  }, [allocation, doctorMap, query, dynamicRankByDoctorId]);
 
   const totalRemaining = Math.max(
     0,
@@ -505,10 +510,11 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
                                   const doc = doctorMap.get(docId);
                                   const alloc = allocation.byDoctorId[docId];
                                   if (!doc) return null;
+                                  const dynRank = dynamicRankByDoctorId.get(doc.id) ?? doc.seq;
                                   const isMatch =
                                     query.length > 0 &&
                                     (doc.fullName.toLowerCase().includes(query) ||
-                                      String(doc.seq).includes(query));
+                                      String(dynRank).includes(query));
                                   return (
                                     <tr
                                       key={docId}
@@ -517,7 +523,7 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
                                       }
                                     >
                                       <td className="px-3 py-2 font-mono-tabular text-slate-500">
-                                        {doc.seq}
+                                        {dynRank}
                                       </td>
                                       <td className="px-3 py-2 font-medium text-slate-900">
                                         {doc.fullName}
@@ -570,10 +576,11 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
               <tbody className="divide-y divide-slate-100">
                 {sortedDoctorsForTable.map((doc, idx) => {
                   const alloc = allocation.byDoctorId[doc.id];
+                  const dynRank = dynamicRankByDoctorId.get(doc.id) ?? idx + 1;
                   return (
                     <tr key={doc.id} className="hover:bg-slate-50">
                       <td className="px-3 py-2.5 font-mono-tabular text-slate-500">{idx + 1}</td>
-                      <td className="px-3 py-2.5 font-mono-tabular text-slate-500">{doc.seq}</td>
+                      <td className="px-3 py-2.5 font-mono-tabular text-slate-500">{dynRank}</td>
                       <td className="px-3 py-2.5 font-medium text-slate-900">{doc.fullName}</td>
                       <td className="px-3 py-2.5 font-mono-tabular font-semibold text-slate-900">
                         {Number(doc.gpa.toFixed(5))}
@@ -639,6 +646,7 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
                     <th className="px-3 py-2.5 font-semibold w-16">الترتيب</th>
+                    <th className="px-3 py-2.5 font-semibold w-16">التسلسل</th>
                     <th className="px-3 py-2.5 font-semibold">اسم الطبيب</th>
                     <th className="px-3 py-2.5 font-semibold w-28">المعدل التراكمي</th>
                     <th className="px-3 py-2.5 font-semibold">الاختصاص / النتيجة</th>
@@ -648,10 +656,14 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
                 <tbody className="divide-y divide-slate-100">
                   {completedDoctorsForTable.map((doc, idx) => {
                     const alloc = allocation.byDoctorId[doc.id];
+                    const dynRank = dynamicRankByDoctorId.get(doc.id) ?? doc.seq;
                     return (
                       <tr key={doc.id} className="hover:bg-slate-50">
                         <td className="px-3 py-2.5 font-mono-tabular font-semibold text-slate-600">
                           {idx + 1}
+                        </td>
+                        <td className="px-3 py-2.5 font-mono-tabular text-slate-500">
+                          {dynRank}
                         </td>
                         <td className="px-3 py-2.5 font-medium text-slate-900">
                           {doc.fullName}
@@ -724,9 +736,10 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
                   {filteredWaitlist.map((doc) => {
                     const alloc = allocation.byDoctorId[doc.id];
                     const isTie = alloc?.status === 'tie_pending';
+                    const dynRank = dynamicRankByDoctorId.get(doc.id) ?? doc.seq;
                     return (
                       <tr key={doc.id} className={isTie ? 'bg-amber-50/60' : 'hover:bg-slate-50'}>
-                        <td className="px-3 py-2 font-mono-tabular text-slate-500">{doc.seq}</td>
+                        <td className="px-3 py-2 font-mono-tabular text-slate-500">{dynRank}</td>
                         <td className="px-3 py-2 font-medium text-slate-900">{doc.fullName}</td>
                         <td className="px-3 py-2 font-mono-tabular font-semibold text-slate-900">
                           {Number(doc.gpa.toFixed(5))}

@@ -29,6 +29,7 @@ import {
   resetAllocationSettingsPreservingPassword,
 } from '../utils/dangerZone';
 import { findMissingSeedDoctors } from '../utils/doctorSync';
+import { sortDoctorsByGpaDesc } from '../utils/doctorRanking';
 
 const COL_DOCTORS = 'doctors';
 const COL_SPECIALTIES = 'specialties';
@@ -322,9 +323,9 @@ export function subscribeToFirestoreState(
         callbacks.onConnectionStatus(true);
       }
       if (snapshot.empty) return;
-      const doctors = snapshot.docs
-        .map((d) => d.data() as Doctor)
-        .sort((a, b) => a.seq - b.seq);
+      const doctors = sortDoctorsByGpaDesc(
+        snapshot.docs.map((d) => d.data() as Doctor)
+      );
       callbacks.onDoctorsSnapshot(doctors);
     },
     (error) => {

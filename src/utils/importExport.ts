@@ -6,6 +6,7 @@ import {
   Specialty,
   SystemState,
 } from '../types/allocation';
+import { buildDynamicRankMap, sortDoctorsByGpaDesc } from './doctorRanking';
 
 const PASS_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
@@ -209,10 +210,10 @@ export async function parseDoctorsFromExcelFile(
   return parseDoctorsFromJsonInput(rows, specialties);
 }
 
-export function exportCredentialsExcel(doctors: Doctor[]): void {
-  const sorted = [...doctors].sort((a, b) => a.seq - b.seq);
-  const rows = sorted.map((d) => ({
-    التسلسل: d.seq,
+export function buildCredentialsExcelRows(doctors: Doctor[]) {
+  const sorted = sortDoctorsByGpaDesc(doctors);
+  return sorted.map((d, idx) => ({
+    التسلسل: idx + 1,
     'الاسم الكامل': d.fullName,
     'المعدل التراكمي': d.gpa,
     الجنس: d.gender,
@@ -222,6 +223,10 @@ export function exportCredentialsExcel(doctors: Doctor[]): void {
     'كلمة المرور': d.password,
     الملاحظات: d.notes,
   }));
+}
+
+export function exportCredentialsExcel(doctors: Doctor[]): void {
+  const rows = buildCredentialsExcelRows(doctors);
 
   const wb = XLSX.utils.book_new();
   const ws = XLSX.utils.json_to_sheet(rows);
@@ -240,12 +245,13 @@ export function exportCredentialsExcel(doctors: Doctor[]): void {
   XLSX.writeFile(wb, `حسابات_الأطباء_كركوك_${new Date().toISOString().slice(0, 10)}.xlsx`);
 }
 
-export function exportResultsExcel(
+export function buildResultsExcelSheets(
   specialties: Specialty[],
   doctors: Doctor[],
   allocation: AllocationResult
-): void {
+) {
   const docMap = new Map(doctors.map((d) => [d.id, d]));
+  const rankMap = buildDynamicRankMap(doctors);
 
   const summaryRows = specialties.map((s) => {
     const acceptedIds = allocation.bySpecialtyId[s.id] || [];
@@ -268,9 +274,10 @@ export function exportResultsExcel(
     };
   });
 
-  const sortedDoctors = [...doctors].sort((a, b) => b.gpa - a.gpa || a.seq - b.seq);
+  const sortedDoctors = sortDoctorsByGpaDesc(doctors);
   const detailedRows = sortedDoctors.map((d, idx) => {
     const alloc = allocation.byDoctorId[d.id];
+    const dynamicRank = rankMap.get(d.id) ?? idx + 1;
     const statusLabel =
       alloc?.status === 'accepted'
         ? 'مقبول'
@@ -279,7 +286,7 @@ export function exportResultsExcel(
           : 'احتياط / غير مقبول';
     return {
       'الترتيب بالمعدل': idx + 1,
-      التسلسل: d.seq,
+      التسلسل: dynamicRank,
       'الاسم الكامل': d.fullName,
       'المعدل التراكمي': d.gpa,
       الجنس: d.gender,
@@ -291,18 +298,35 @@ export function exportResultsExcel(
     };
   });
 
-  const waitlistRows = allocation.waitlistDoctorIds
-    .map((id) => docMap.get(id))
-    .filter((d): d is Doctor => Boolean(d))
-    .map((d) => ({
-      التسلسل: d.seq,
-      'الاسم الكامل': d.fullName,
-      'المعدل التراكمي': d.gpa,
-      الجنس: d.gender,
-      السكن: d.residence,
-      'محل الاشتغال': d.workplace,
-      'عدد الرغبات المسجلة': d.preferences.length,
-    }));
+  const waitlistDoctors = sortDoctorsByGpaDesc(
+    allocation.waitlistDoctorIds
+      .map((id) => docMap.get(id))
+      .filter((d): d is Doctor => Boolean(d))
+  );
+
+  const waitlistRows = waitlistDoctors.map((d, idx) => ({
+    التسلسل: rankMap.get(d.id) ?? idx + 1,
+    'الاسم الكامل': d.fullName,
+    'المعدل التراكمي': d.gpa,
+    الجنس: d.gender,
+    السكن: d.residence,
+    'محل الاشتغال': d.workplace,
+    'عدد الرغبات المسجلة': d.preferences.length,
+  }));
+
+  return { summaryRows, detailedRows, waitlistRows };
+}
+
+export function exportResultsExcel(
+  specialties: Specialty[],
+  doctors: Doctor[],
+  allocation: AllocationResult
+): void {
+  const { summaryRows, detailedRows, waitlistRows } = buildResultsExcelSheets(
+    specialties,
+    doctors,
+    allocation
+  );
 
   const wb = XLSX.utils.book_new();
   const wsSummary = XLSX.utils.json_to_sheet(summaryRows);

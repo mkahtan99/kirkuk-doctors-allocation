@@ -6,6 +6,7 @@ import {
   Specialty,
   SystemSettings,
 } from '../types/allocation';
+import { buildDynamicRankMap, sortDoctorsByGpaDesc } from '../utils/doctorRanking';
 
 interface PrintableReportModalProps {
   isOpen: boolean;
@@ -27,6 +28,12 @@ export const PrintableReportModal: React.FC<PrintableReportModalProps> = ({
   if (!isOpen) return null;
 
   const docMap = new Map(doctors.map((d) => [d.id, d]));
+  const dynamicRankByDoctorId = buildDynamicRankMap(doctors);
+  const waitlistSorted = sortDoctorsByGpaDesc(
+    allocation.waitlistDoctorIds
+      .map((id) => docMap.get(id))
+      .filter((d): d is Doctor => Boolean(d))
+  );
   const todayStr = new Date().toLocaleDateString('ar-IQ', {
     year: 'numeric',
     month: 'long',
@@ -162,7 +169,9 @@ export const PrintableReportModal: React.FC<PrintableReportModalProps> = ({
                           return (
                             <tr key={docId}>
                               <td className="px-3 py-1.5 font-mono-tabular">{idx + 1}</td>
-                              <td className="px-3 py-1.5 font-mono-tabular">{doc.seq}</td>
+                              <td className="px-3 py-1.5 font-mono-tabular">
+                                {dynamicRankByDoctorId.get(docId) ?? doc.seq}
+                              </td>
                               <td className="px-3 py-1.5 font-medium text-slate-900">
                                 {doc.fullName}
                               </td>
@@ -206,19 +215,17 @@ export const PrintableReportModal: React.FC<PrintableReportModalProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {allocation.waitlistDoctorIds.map((docId) => {
-                    const doc = docMap.get(docId);
-                    if (!doc) return null;
-                    return (
-                      <tr key={docId}>
-                        <td className="px-3 py-1.5 font-mono-tabular">{doc.seq}</td>
-                        <td className="px-3 py-1.5 font-medium">{doc.fullName}</td>
-                        <td className="px-3 py-1.5 font-mono-tabular">{Number(doc.gpa.toFixed(5))}</td>
-                        <td className="px-3 py-1.5 text-slate-600">{doc.workplace}</td>
-                        <td className="px-3 py-1.5 text-slate-600">{doc.residence}</td>
-                      </tr>
-                    );
-                  })}
+                  {waitlistSorted.map((doc) => (
+                    <tr key={doc.id}>
+                      <td className="px-3 py-1.5 font-mono-tabular">
+                        {dynamicRankByDoctorId.get(doc.id) ?? doc.seq}
+                      </td>
+                      <td className="px-3 py-1.5 font-medium">{doc.fullName}</td>
+                      <td className="px-3 py-1.5 font-mono-tabular">{Number(doc.gpa.toFixed(5))}</td>
+                      <td className="px-3 py-1.5 text-slate-600">{doc.workplace}</td>
+                      <td className="px-3 py-1.5 text-slate-600">{doc.residence}</td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             </div>

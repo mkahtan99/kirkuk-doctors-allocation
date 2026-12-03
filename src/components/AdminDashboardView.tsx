@@ -49,6 +49,7 @@ import { DangerZonePanel } from './DangerZonePanel';
 import { SeedCloudResult, SyncMissingDoctorsResult } from '../services/firestoreService';
 import { validateAdminPasswordChange } from '../utils/adminAuth';
 import { DangerResetMode } from '../utils/dangerZone';
+import { buildDynamicRankMap, sortDoctorsByGpaDesc } from '../utils/doctorRanking';
 
 interface AdminDashboardViewProps {
   state: SystemState;
@@ -161,6 +162,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
   const doctorMap = useMemo(
     () => new Map(state.doctors.map((d) => [d.id, d])),
+    [state.doctors]
+  );
+
+  const dynamicRankByDoctorId = useMemo(
+    () => buildDynamicRankMap(state.doctors),
     [state.doctors]
   );
 
@@ -355,22 +361,21 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   };
 
   // Filtered doctors list
-  const filteredDoctors = [...state.doctors]
-    .sort((a, b) => b.gpa - a.gpa || a.seq - b.seq)
-    .filter((doc) => {
-      const alloc = allocation.byDoctorId[doc.id];
-      if (docStatusFilter !== 'all' && alloc?.status !== docStatusFilter) {
-        return false;
-      }
-      const q = docSearch.trim().toLowerCase();
-      if (!q) return true;
-      return (
-        doc.fullName.toLowerCase().includes(q) ||
-        String(doc.seq).includes(q) ||
-        doc.username.toLowerCase().includes(q) ||
-        doc.workplace.toLowerCase().includes(q)
-      );
-    });
+  const filteredDoctors = sortDoctorsByGpaDesc(state.doctors).filter((doc) => {
+    const alloc = allocation.byDoctorId[doc.id];
+    if (docStatusFilter !== 'all' && alloc?.status !== docStatusFilter) {
+      return false;
+    }
+    const q = docSearch.trim().toLowerCase();
+    if (!q) return true;
+    const dynRank = dynamicRankByDoctorId.get(doc.id) ?? doc.seq;
+    return (
+      doc.fullName.toLowerCase().includes(q) ||
+      String(dynRank).includes(q) ||
+      doc.username.toLowerCase().includes(q) ||
+      doc.workplace.toLowerCase().includes(q)
+    );
+  });
 
   const effectivePageSize = pageSize === 0 ? filteredDoctors.length || 1 : pageSize;
   const totalPages = Math.max(1, Math.ceil(filteredDoctors.length / effectivePageSize));
@@ -780,7 +785,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                                     {doc.fullName}
                                   </span>
                                   <span className="font-mono-tabular text-xs text-slate-500">
-                                    (تسلسل {doc.seq})
+                                    (تسلسل {dynamicRankByDoctorId.get(doc.id) ?? doc.seq})
                                   </span>
                                   {isWinnerSlot && (
                                     <span className="text-xs font-semibold text-teal-700">
@@ -1175,9 +1180,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 <tbody className="divide-y divide-slate-100">
                   {pagedDoctors.map((doc) => {
                     const alloc = allocation.byDoctorId[doc.id];
+                    const dynRank = dynamicRankByDoctorId.get(doc.id) ?? doc.seq;
                     return (
                       <tr key={doc.id} className="hover:bg-slate-50">
-                        <td className="px-3 py-2.5 font-mono-tabular text-slate-500">{doc.seq}</td>
+                        <td className="px-3 py-2.5 font-mono-tabular text-slate-500">{dynRank}</td>
                         <td className="px-3 py-2.5 font-medium text-slate-900">{doc.fullName}</td>
                         <td className="px-3 py-2.5 font-mono-tabular font-semibold text-slate-900">
                           {Number(doc.gpa.toFixed(5))}
