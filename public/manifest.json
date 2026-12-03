@@ -2,7 +2,7 @@
   "name": "نظام التوزيع الإلكتروني للاختصاصات الطبية — دائرة صحة كركوك",
   "short_name": "توزيع كركوك",
   "description": "نظام إدارة التوزيع الإلكتروني للاختصاصات الطبية في دائرة صحة كركوك",
-  "start_url": "/",
+  "start_url": "./",
   "display": "standalone",
   "dir": "rtl",
   "lang": "ar",
@@ -10,7 +10,7 @@
   "theme_color": "#0f766e",
   "icons": [
     {
-      "src": "/icon.svg",
+      "src": "icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any maskable"
