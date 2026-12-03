@@ -1,0 +1,1324 @@
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  ShieldCheck,
+  AlertTriangle,
+  CheckCircle2,
+  Lock,
+  Unlock,
+  KeyRound,
+  FileSpreadsheet,
+  FileJson,
+  Printer,
+  Plus,
+  Minus,
+  Eye,
+  EyeOff,
+  Search,
+  RotateCcw,
+  ArrowUp,
+  ArrowDown,
+  Edit3,
+  Trash2,
+  LogOut,
+  Upload,
+} from 'lucide-react';
+import {
+  ALL_SPECIALTY_TAGS,
+  AllocationResult,
+  AuditLogEntry,
+  Doctor,
+  Specialty,
+  SpecialtyTag,
+  SystemSettings,
+  SystemState,
+} from '../types/allocation';
+import { getTagStyle } from '../data/seedData';
+import {
+  exportCredentialsExcel,
+  exportFullStateJson,
+  exportResultsExcel,
+  parseDoctorsFromExcelFile,
+  parseFullStateJson,
+} from '../utils/importExport';
+import { DoctorEditModal } from './DoctorEditModal';
+import { JsonPasteModal } from './JsonPasteModal';
+import { TestSuitePanel } from './TestSuitePanel';
+
+interface AdminDashboardViewProps {
+  state: SystemState;
+  allocation: AllocationResult;
+  isAdminAuthenticated: boolean;
+  onAuthenticateAdmin: () => void;
+  onLogoutAdmin: () => void;
+  onToggleSubmission: () => void;
+  onToggleFinalized: () => void;
+  onToggleShowTags: () => void;
+  onResolveTie: (conflictId: string, orderedDoctorIds: string[]) => void;
+  onResetTieResolution: (conflictId: string) => void;
+  onUpdateSpecialtySeats: (specId: string, seats: number) => void;
+  onToggleSpecialtyTag: (specId: string, tag: SpecialtyTag) => void;
+  onGenerateAllPasswords: () => void;
+  onSaveDoctor: (doctor: Doctor, isNew: boolean) => void;
+  onDeleteDoctor: (doctorId: string) => void;
+  onImportDoctorsList: (doctors: Doctor[], sourceLabel: string) => void;
+  onRestoreFullState: (newState: SystemState) => void;
+  onResetToDefaults: () => void;
+  onOpenPrint: () => void;
+}
+
+type AdminTab = 'control' | 'doctors' | 'specialties' | 'reports' | 'testsuite';
+
+export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
+  state,
+  allocation,
+  isAdminAuthenticated,
+  onAuthenticateAdmin,
+  onLogoutAdmin,
+  onToggleSubmission,
+  onToggleFinalized,
+  onToggleShowTags,
+  onResolveTie,
+  onResetTieResolution,
+  onUpdateSpecialtySeats,
+  onToggleSpecialtyTag,
+  onGenerateAllPasswords,
+  onSaveDoctor,
+  onDeleteDoctor,
+  onImportDoctorsList,
+  onRestoreFullState,
+  onResetToDefaults,
+  onOpenPrint,
+}) => {
+  const [adminPassInput, setAdminPassInput] = useState('');
+  const [loginError, setLoginError] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<AdminTab>('control');
+
+  // Tie breaker local ordering state keyed by conflictId
+  const [tieOrders, setTieOrders] = useState<Record<string, string[]>>({});
+
+  // Doctors tab state
+  const [docSearch, setDocSearch] = useState('');
+  const [docStatusFilter, setDocStatusFilter] = useState<'all' | 'accepted' | 'waitlist' | 'tie_pending'>('all');
+  const [showPasswords, setShowPasswords] = useState(false);
+  const [pageSize, setPageSize] = useState<number>(50);
+  const [pageIndex, setPageIndex] = useState<number>(0);
+  const [editingDoctor, setEditingDoctor] = useState<Doctor | null>(null);
+  const [isEditModalOpen, setIsEditModalOpen] = useState(false);
+
+  // Modals & confirmations
+  const [isJsonModalOpen, setIsJsonModalOpen] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [confirmRegenPass, setConfirmRegenPass] = useState(false);
+  const [statusNotice, setStatusNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  // Audit log filter
+  const [logSearch, setLogSearch] = useState('');
+  const [logRoleFilter, setLogRoleFilter] = useState<'all' | AuditLogEntry['actorRole']>('all');
+
+  const excelInputRef = useRef<HTMLInputElement>(null);
+  const jsonBackupInputRef = useRef<HTMLInputElement>(null);
+
+  const doctorMap = useMemo(
+    () => new Map(state.doctors.map((d) => [d.id, d])),
+    [state.doctors]
+  );
+
+  const specialtyMap = useMemo(
+    () => new Map(state.specialties.map((s) => [s.id, s])),
+    [state.specialties]
+  );
+
+  const handleAdminLogin = (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoginError(null);
+    if (adminPassInput.trim() === state.settings.adminPassword) {
+      onAuthenticateAdmin();
+      setAdminPassInput('');
+    } else {
+      setLoginError('كلمة مرور الإدارة غير صحيحة.');
+    }
+  };
+
+  if (!isAdminAuthenticated) {
+    return (
+      <div className="mx-auto max-w-md px-4 py-12 sm:px-6">
+        <div className="rounded-xl border border-slate-200 bg-white p-6 sm:p-8">
+          <div className="border-b border-slate-100 pb-4">
+            <p className="text-xs font-medium text-teal-700">دائرة صحة كركوك</p>
+            <h1 className="font-display mt-1 text-xl font-bold text-slate-900">
+              لوحة تحكم الإدارة واللجنة المركزية
+            </h1>
+            <p className="mt-1 text-xs text-slate-500">
+              أدخل كلمة مرور الإدارة للوصول إلى إدارة المقاعد والأطباء وكسر التعادل واعتماد النتائج.
+            </p>
+          </div>
+
+          <form onSubmit={handleAdminLogin} className="mt-5 space-y-4">
+            <div>
+              <label
+                htmlFor="admin-password"
+                className="block text-xs font-semibold text-slate-700 mb-1.5"
+              >
+                كلمة مرور الإدارة
+              </label>
+              <input
+                id="admin-password"
+                type="password"
+                dir="ltr"
+                value={adminPassInput}
+                onChange={(e) => setAdminPassInput(e.target.value)}
+                placeholder="••••••••"
+                className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none"
+              />
+            </div>
+
+            {loginError && (
+              <div
+                role="alert"
+                className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-xs font-medium text-red-800"
+              >
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                <span>{loginError}</span>
+              </div>
+            )}
+
+            <button
+              type="submit"
+              className="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800"
+            >
+              دخول لوحة الإدارة
+            </button>
+          </form>
+
+          <div className="mt-5 border-t border-slate-100 pt-4">
+            <button
+              type="button"
+              onClick={onAuthenticateAdmin}
+              className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100"
+            >
+              دخول سريع للمعاينة (كلمة المرور الافتراضية: admin)
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const getOrderedTiedDoctors = (conflictId: string, defaultIds: string[]): string[] => {
+    const custom = tieOrders[conflictId];
+    if (
+      custom &&
+      custom.length === defaultIds.length &&
+      defaultIds.every((id) => custom.includes(id))
+    ) {
+      return custom;
+    }
+    return defaultIds;
+  };
+
+  const moveTiedDoctor = (
+    conflictId: string,
+    defaultIds: string[],
+    idx: number,
+    dir: -1 | 1
+  ) => {
+    const current = [...getOrderedTiedDoctors(conflictId, defaultIds)];
+    const target = idx + dir;
+    if (target < 0 || target >= current.length) return;
+    const [moved] = current.splice(idx, 1);
+    current.splice(target, 0, moved);
+    setTieOrders((prev) => ({ ...prev, [conflictId]: current }));
+  };
+
+  const handleExcelUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const parsed = await parseDoctorsFromExcelFile(file, state.specialties);
+      onImportDoctorsList(parsed, `ملف Excel (${file.name})`);
+      setStatusNotice({
+        type: 'success',
+        text: `تم استيراد ${parsed.length} طبيباً من ملف Excel وإعادة التوزيع بنجاح.`,
+      });
+    } catch (err) {
+      setStatusNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'فشل استيراد ملف Excel.',
+      });
+    }
+  };
+
+  const handleJsonBackupUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const restored = parseFullStateJson(text);
+      onRestoreFullState(restored);
+      setStatusNotice({
+        type: 'success',
+        text: `تمت استعادة نسخة النظام الكاملة (${restored.doctors.length} طبيباً، ${restored.specialties.length} اختصاصاً).`,
+      });
+    } catch (err) {
+      setStatusNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'ملف النسخة الاحتياطية غير صالح.',
+      });
+    }
+  };
+
+  // Filtered doctors list
+  const filteredDoctors = [...state.doctors]
+    .sort((a, b) => a.seq - b.seq)
+    .filter((doc) => {
+      const alloc = allocation.byDoctorId[doc.id];
+      if (docStatusFilter !== 'all' && alloc?.status !== docStatusFilter) {
+        return false;
+      }
+      const q = docSearch.trim().toLowerCase();
+      if (!q) return true;
+      return (
+        doc.fullName.toLowerCase().includes(q) ||
+        String(doc.seq).includes(q) ||
+        doc.username.toLowerCase().includes(q) ||
+        doc.workplace.toLowerCase().includes(q)
+      );
+    });
+
+  const effectivePageSize = pageSize === 0 ? filteredDoctors.length || 1 : pageSize;
+  const totalPages = Math.max(1, Math.ceil(filteredDoctors.length / effectivePageSize));
+  const safePageIndex = Math.min(pageIndex, totalPages - 1);
+  const pagedDoctors = filteredDoctors.slice(
+    safePageIndex * effectivePageSize,
+    (safePageIndex + 1) * effectivePageSize
+  );
+
+  // Filtered audit logs
+  const filteredLogs = state.auditLogs.filter((log) => {
+    if (logRoleFilter !== 'all' && log.actorRole !== logRoleFilter) return false;
+    const q = logSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      log.summary.toLowerCase().includes(q) ||
+      log.actorName.toLowerCase().includes(q) ||
+      log.actionType.toLowerCase().includes(q)
+    );
+  });
+
+  const nextSeq =
+    state.doctors.reduce((max, d) => (d.seq > max ? d.seq : max), 0) + 1;
+
+  return (
+    <div className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6">
+      {/* Header */}
+      <div className="flex flex-col gap-4 border-b border-slate-200 pb-5 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <p className="text-xs font-medium text-teal-700">
+            شعبة التدريب والتطوير · صلاحيات المشرف العام
+          </p>
+          <h1 className="font-display mt-1 text-2xl font-bold text-slate-900">
+            لوحة تحكم الإدارة الشاملة
+          </h1>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={onLogoutAdmin}
+            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            <span>خروج من الإدارة</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Sub-Tabs */}
+      <div className="flex items-center gap-1.5 overflow-x-auto rounded-xl border border-slate-200 bg-white p-1.5">
+        {(
+          [
+            [
+              'control',
+              allocation.conflicts.length > 0
+                ? `التحكم وكسر التعادل (${allocation.conflicts.length})`
+                : 'التحكم وكسر التعادل',
+            ],
+            ['doctors', `الأطباء وكلمات المرور (${state.doctors.length})`],
+            ['specialties', `الاختصاصات والمقاعد (${state.specialties.length})`],
+            ['reports', `التقارير وسجل التدقيق (${state.auditLogs.length})`],
+            ['testsuite', 'فحص النظام الآلي (Test Suite)'],
+          ] as const
+        ).map(([tabKey, label]) => (
+          <button
+            key={tabKey}
+            type="button"
+            onClick={() => setActiveTab(tabKey)}
+            className={`rounded-lg px-4 py-2 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              activeTab === tabKey
+                ? 'bg-slate-900 text-white'
+                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {statusNotice && (
+        <div
+          role="status"
+          className={`flex items-center justify-between gap-3 rounded-xl border p-4 text-xs sm:text-sm font-medium ${
+            statusNotice.type === 'success'
+              ? 'border-emerald-300 bg-emerald-50 text-emerald-950'
+              : 'border-red-300 bg-red-50 text-red-950'
+          }`}
+        >
+          <span>{statusNotice.text}</span>
+          <button
+            type="button"
+            onClick={() => setStatusNotice(null)}
+            className="text-xs underline shrink-0"
+          >
+            إخفاء
+          </button>
+        </div>
+      )}
+
+      {/* TAB 1: Control, Tie-Breaker & Data Backup */}
+      {activeTab === 'control' && (
+        <div className="space-y-6">
+          {/* Control Cards */}
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+            <div className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-5">
+              <div>
+                <div className="flex items-center justify-between">
+                  <h2 className="font-display text-base font-bold text-slate-900">
+                    نافذة تعديل الرغبات
+                  </h2>
+                  {state.settings.submissionOpen ? (
+                    <Unlock className="h-5 w-5 text-emerald-700" />
+                  ) : (
+                    <Lock className="h-5 w-5 text-amber-700" />
+                  )}
+                </div>
+                <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
+                  {state.settings.submissionOpen
+                    ? 'التقديم مفتوح حالياً: يمكن للأطباء تعديل وحفظ ترتيب رغباتهم.'
+                    : 'التقديم مغلق حالياً: لا يمكن للأطباء تعديل رغباتهم.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onToggleSubmission}
+                className={`mt-4 w-full rounded-lg px-4 py-2.5 text-xs font-semibold transition-colors ${
+                  state.settings.submissionOpen
+                    ? 'border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                    : 'bg-teal-700 text-white hover:bg-teal-800'
+                }`}
+              >
+                {state.settings.submissionOpen ? 'إغلاق تعديل الرغبات' : 'فتح تعديل الرغبات'}
+              </button>
+            </div>
+
+            <div className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-5">
+              <div>
+                <div className="flex items-center justify-between">
+                  <h2 className="font-display text-base font-bold text-slate-900">
+                    الاعتماد النهائي للنتائج
+                  </h2>
+                  <ShieldCheck
+                    className={`h-5 w-5 ${
+                      state.settings.isFinalized ? 'text-emerald-700' : 'text-slate-400'
+                    }`}
+                  />
+                </div>
+                <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
+                  {state.settings.isFinalized
+                    ? 'النتائج معتمدة نهائياً وظاهرة للعموم بصفة نهائية مع قفل التعديل.'
+                    : 'النتائج بوضع المسودة الحية. يوصى بحسم جميع حالات التعادل قبل الاعتماد النهائي.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onToggleFinalized}
+                disabled={!state.settings.isFinalized && allocation.conflicts.length > 0}
+                className={`mt-4 w-full rounded-lg px-4 py-2.5 text-xs font-semibold transition-colors disabled:opacity-45 ${
+                  state.settings.isFinalized
+                    ? 'border border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
+                    : 'bg-slate-900 text-white hover:bg-slate-800'
+                }`}
+              >
+                {state.settings.isFinalized
+                  ? 'إلغاء الاعتماد النهائي (عودة للمسودة)'
+                  : allocation.conflicts.length > 0
+                    ? 'احسم التعادل أولاً للاعتماد'
+                    : 'الاعتماد النهائي للنتائج'}
+              </button>
+            </div>
+
+            <div className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-5">
+              <div>
+                <h2 className="font-display text-base font-bold text-slate-900">
+                  عرض الوسوم للعموم
+                </h2>
+                <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
+                  التحكم بإظهار أو إخفاء وسوم الاختصاصات (MAJOR, MINOR, حافز, شحيح, محفظة) في
+                  الواجهة العامة.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onToggleShowTags}
+                className="mt-4 w-full rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+              >
+                {state.settings.showTagsPublicly
+                  ? 'الوسوم ظاهرة — اضغط للإخفاء'
+                  : 'الوسوم مخفية — اضغط للإظهار'}
+              </button>
+            </div>
+          </div>
+
+          {/* Tie-Breaker Tool */}
+          <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+            <div className="border-b border-slate-200 px-5 py-4 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="font-display text-base font-bold text-slate-900">
+                  أداة كسر التعادل اليدوي (Manual Tie-Breaker)
+                </h2>
+                <p className="text-xs text-slate-500">
+                  عند تساوي المعدل التراكمي على آخر مقعد شاغر، يتوقف التوزيع التلقائي للمتنافسين
+                  حتى تحسم اللجنة الأولوية يدوياً.
+                </p>
+              </div>
+              <span className="font-mono-tabular text-xs font-semibold text-slate-700">
+                حالات معلقة: {allocation.conflicts.length}
+              </span>
+            </div>
+
+            <div className="p-5 space-y-5">
+              {allocation.conflicts.length === 0 ? (
+                <div className="flex items-center gap-3 rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
+                  <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-700" />
+                  <span>
+                    لا توجد حالات تعادل معلقة حالياً — جميع الاختصاصات والمقاعد موزعة تلقائياً.
+                  </span>
+                </div>
+              ) : (
+                allocation.conflicts.map((conflict) => {
+                  const orderedIds = getOrderedTiedDoctors(
+                    conflict.id,
+                    conflict.tiedDoctorIds
+                  );
+                  return (
+                    <div
+                      key={conflict.id}
+                      data-testid={`tie-conflict-${conflict.id}`}
+                      className="rounded-xl border border-amber-300 bg-amber-50/40 p-4 space-y-4"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 pb-3">
+                        <div>
+                          <h3 className="font-display text-base font-bold text-slate-900">
+                            تعادل على اختصاص: {conflict.specialtyName}
+                          </h3>
+                          <p className="text-xs text-slate-600">
+                            المعدل المتساوي:{' '}
+                            <span className="font-mono-tabular font-bold text-slate-900">
+                              {Number(conflict.gpa.toFixed(5))}
+                            </span>{' '}
+                            · المقاعد المتنافس عليها:{' '}
+                            <span className="font-mono-tabular font-bold">
+                              {conflict.availableSeats}
+                            </span>{' '}
+                            · عدد المتنافسين:{' '}
+                            <span className="font-mono-tabular font-bold">
+                              {conflict.tiedDoctorIds.length}
+                            </span>
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onResolveTie(conflict.id, orderedIds)}
+                          className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap shrink-0"
+                        >
+                          اعتماد الترتيب وكسر التعادل
+                        </button>
+                      </div>
+
+                      <div className="space-y-2">
+                        {orderedIds.map((docId, idx) => {
+                          const doc = doctorMap.get(docId);
+                          if (!doc) return null;
+                          const isWinnerSlot = idx < conflict.availableSeats;
+                          return (
+                            <div
+                              key={docId}
+                              className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3 ${
+                                isWinnerSlot
+                                  ? 'border-teal-300 bg-white'
+                                  : 'border-slate-200 bg-slate-50'
+                              }`}
+                            >
+                              <div className="space-y-0.5">
+                                <div className="flex items-center gap-2">
+                                  <span className="font-mono-tabular text-xs font-bold text-slate-500">
+                                    أولوية #{idx + 1}
+                                  </span>
+                                  <span className="text-sm font-bold text-slate-900">
+                                    {doc.fullName}
+                                  </span>
+                                  <span className="font-mono-tabular text-xs text-slate-500">
+                                    (تسلسل {doc.seq})
+                                  </span>
+                                  {isWinnerSlot && (
+                                    <span className="text-xs font-semibold text-teal-700">
+                                      — مرشح للفوز بالمقعد
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-xs text-slate-600">
+                                  المعدل: <span className="font-mono-tabular">{Number(doc.gpa.toFixed(5))}</span> ·{' '}
+                                  {doc.workplace} · {doc.residence}
+                                  {doc.notes ? ` · ملاحظة: ${doc.notes}` : ''}
+                                </p>
+                              </div>
+
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={idx === 0}
+                                  onClick={() =>
+                                    moveTiedDoctor(conflict.id, conflict.tiedDoctorIds, idx, -1)
+                                  }
+                                  aria-label={`تقديم ${doc.fullName} في كسر التعادل`}
+                                  className="rounded-md border border-slate-300 bg-white p-1.5 text-slate-700 hover:bg-slate-100 disabled:opacity-35"
+                                >
+                                  <ArrowUp className="h-4 w-4" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={idx === orderedIds.length - 1}
+                                  onClick={() =>
+                                    moveTiedDoctor(conflict.id, conflict.tiedDoctorIds, idx, 1)
+                                  }
+                                  aria-label={`تأخير ${doc.fullName} في كسر التعادل`}
+                                  className="rounded-md border border-slate-300 bg-white p-1.5 text-slate-700 hover:bg-slate-100 disabled:opacity-35"
+                                >
+                                  <ArrowDown className="h-4 w-4" />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+
+              {/* Saved Tie Resolutions */}
+              {Object.keys(state.tieResolutions).length > 0 && (
+                <div className="border-t border-slate-200 pt-4">
+                  <h3 className="text-xs font-bold text-slate-700 mb-2">
+                    قرارات كسر التعادل المحفوظة سابقاً:
+                  </h3>
+                  <div className="space-y-2">
+                    {Object.entries(state.tieResolutions).map(([cid, docIds]) => {
+                      const [gpaKey, specId] = cid.split('__');
+                      const specName = specialtyMap.get(specId)?.name ?? specId;
+                      return (
+                        <div
+                          key={cid}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs"
+                        >
+                          <span>
+                            <strong>{specName}</strong> (معدل{' '}
+                            <span className="font-mono-tabular">{gpaKey}</span>): الأولوية لـ{' '}
+                            {docIds
+                              .map((id) => doctorMap.get(id)?.fullName ?? id)
+                              .join(' ثم ')}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => onResetTieResolution(cid)}
+                            className="text-red-700 font-semibold hover:underline"
+                          >
+                            إلغاء الحسم
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* Import / Export / Cloud-Ready Sync */}
+          <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-4">
+            <div>
+              <h2 className="font-display text-base font-bold text-slate-900">
+                استيراد البيانات والنسخ الاحتياطي (JSON / Excel)
+              </h2>
+              <p className="text-xs text-slate-500">
+                يمكنك لصق مصفوفة الـ 142 طبيباً بصيغة JSON مباشرة أو استيرادها من ملف Excel، مع
+                إمكانية أخذ نسخة احتياطية كاملة للنظام.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap gap-3">
+              <button
+                type="button"
+                onClick={() => setIsJsonModalOpen(true)}
+                className="inline-flex items-center gap-2 rounded-lg bg-teal-700 px-4 py-2.5 text-xs font-semibold text-white hover:bg-teal-800"
+              >
+                <FileJson className="h-4 w-4" />
+                <span>لصق / استيراد مصفوفة أطباء (JSON)</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => excelInputRef.current?.click()}
+                className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+              >
+                <FileSpreadsheet className="h-4 w-4 text-emerald-700" />
+                <span>استيراد أطباء من Excel (.xlsx)</span>
+              </button>
+              <input
+                ref={excelInputRef}
+                type="file"
+                accept=".xlsx,.xls,.csv"
+                onChange={handleExcelUpload}
+                className="hidden"
+              />
+
+              <button
+                type="button"
+                onClick={() => exportFullStateJson(state)}
+                className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+              >
+                <FileJson className="h-4 w-4 text-slate-600" />
+                <span>تصدير نسخة النظام الكاملة (JSON)</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => jsonBackupInputRef.current?.click()}
+                className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+              >
+                <Upload className="h-4 w-4 text-slate-600" />
+                <span>استعادة نسخة النظام (JSON)</span>
+              </button>
+              <input
+                ref={jsonBackupInputRef}
+                type="file"
+                accept=".json,application/json"
+                onChange={handleJsonBackupUpload}
+                className="hidden"
+              />
+
+              {!confirmReset ? (
+                <button
+                  type="button"
+                  onClick={() => setConfirmReset(true)}
+                  className="inline-flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-semibold text-red-800 hover:bg-red-100"
+                >
+                  <RotateCcw className="h-4 w-4" />
+                  <span>إعادة ضبط البيانات الافتراضية</span>
+                </button>
+              ) : (
+                <div className="inline-flex items-center gap-2 rounded-lg border border-red-300 bg-red-50 px-3 py-1.5">
+                  <span className="text-xs font-semibold text-red-900">تأكيد الاستعادة؟</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onResetToDefaults();
+                      setConfirmReset(false);
+                      setStatusNotice({
+                        type: 'success',
+                        text: 'تمت استعادة البيانات الأساسية الافتراضية (32 اختصاصاً و142 طبيباً).',
+                      });
+                    }}
+                    className="rounded bg-red-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-800"
+                  >
+                    نعم، أعد الضبط
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmReset(false)}
+                    className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700"
+                  >
+                    إلغاء
+                  </button>
+                </div>
+              )}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* TAB 2: Doctors & Passwords */}
+      {activeTab === 'doctors' && (
+        <div className="space-y-4">
+          <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex flex-wrap items-center gap-3 flex-1">
+              <div className="relative flex-1 min-w-[220px] max-w-sm">
+                <Search className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <label htmlFor="admin-doc-search" className="sr-only">
+                  بحث في الأطباء
+                </label>
+                <input
+                  id="admin-doc-search"
+                  type="search"
+                  value={docSearch}
+                  onChange={(e) => {
+                    setDocSearch(e.target.value);
+                    setPageIndex(0);
+                  }}
+                  placeholder="بحث بالاسم، التسلسل، المستخدم، أو العمل..."
+                  className="w-full rounded-lg border border-slate-300 bg-slate-50 py-2 pr-9 pl-3 text-xs text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none"
+                />
+              </div>
+
+              <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+                {(
+                  [
+                    ['all', 'الكل'],
+                    ['accepted', 'مقبول'],
+                    ['waitlist', 'احتياط'],
+                    ['tie_pending', 'تعادل'],
+                  ] as const
+                ).map(([st, lbl]) => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => {
+                      setDocStatusFilter(st);
+                      setPageIndex(0);
+                    }}
+                    className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      docStatusFilter === st
+                        ? 'bg-white text-slate-900 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowPasswords((p) => !p)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                {showPasswords ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                <span>{showPasswords ? 'إخفاء كلمات المرور' : 'إظهار كلمات المرور'}</span>
+              </button>
+
+              {!confirmRegenPass ? (
+                <button
+                  type="button"
+                  onClick={() => setConfirmRegenPass(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  <KeyRound className="h-3.5 w-3.5 text-amber-700" />
+                  <span>توليد كلمات مرور للجميع</span>
+                </button>
+              ) : (
+                <div className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1">
+                  <span className="text-xs font-semibold text-amber-900">توليد جديد؟</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onGenerateAllPasswords();
+                      setConfirmRegenPass(false);
+                      setShowPasswords(true);
+                      setStatusNotice({
+                        type: 'success',
+                        text: 'تم توليد كلمات مرور جديدة وفريدة لجميع الأطباء.',
+                      });
+                    }}
+                    className="rounded bg-amber-800 px-2 py-1 text-xs font-semibold text-white"
+                  >
+                    تأكيد
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmRegenPass(false)}
+                    className="rounded bg-white px-2 py-1 text-xs border border-slate-300"
+                  >
+                    إلغاء
+                  </button>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => exportCredentialsExcel(state.doctors)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-800"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5" />
+                <span>تصدير الحسابات Excel (.xlsx)</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingDoctor(null);
+                  setIsEditModalOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>إضافة طبيب</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Doctors Table */}
+          <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-right text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                    <th className="px-3 py-2.5 font-semibold w-14">ت</th>
+                    <th className="px-3 py-2.5 font-semibold">الاسم الكامل</th>
+                    <th className="px-3 py-2.5 font-semibold w-20">المعدل</th>
+                    <th className="px-3 py-2.5 font-semibold w-14">الجنس</th>
+                    <th className="px-3 py-2.5 font-semibold">محل الاشتغال</th>
+                    <th className="px-3 py-2.5 font-semibold">اسم المستخدم</th>
+                    <th className="px-3 py-2.5 font-semibold">كلمة المرور</th>
+                    <th className="px-3 py-2.5 font-semibold">القبول الحالي</th>
+                    <th className="px-3 py-2.5 font-semibold w-24">إجراءات</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {pagedDoctors.map((doc) => {
+                    const alloc = allocation.byDoctorId[doc.id];
+                    return (
+                      <tr key={doc.id} className="hover:bg-slate-50">
+                        <td className="px-3 py-2.5 font-mono-tabular text-slate-500">{doc.seq}</td>
+                        <td className="px-3 py-2.5 font-medium text-slate-900">{doc.fullName}</td>
+                        <td className="px-3 py-2.5 font-mono-tabular font-semibold text-slate-900">
+                          {Number(doc.gpa.toFixed(5))}
+                        </td>
+                        <td className="px-3 py-2.5 text-slate-600">{doc.gender}</td>
+                        <td className="px-3 py-2.5 text-slate-600 max-w-[160px] truncate">
+                          {doc.workplace}
+                        </td>
+                        <td dir="ltr" className="px-3 py-2.5 font-mono-tabular text-right text-slate-700">
+                          {doc.username}
+                        </td>
+                        <td dir="ltr" className="px-3 py-2.5 font-mono-tabular text-right text-slate-800">
+                          {showPasswords ? doc.password : '••••••••'}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          {alloc?.status === 'accepted' ? (
+                            <span className="font-semibold text-teal-800">
+                              {alloc.specialtyName}
+                            </span>
+                          ) : alloc?.status === 'tie_pending' ? (
+                            <span className="font-semibold text-amber-700">تعادل معلق</span>
+                          ) : (
+                            <span className="text-slate-500">احتياط</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingDoctor(doc);
+                                setIsEditModalOpen(true);
+                              }}
+                              aria-label={`تعديل ${doc.fullName}`}
+                              className="rounded border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                            >
+                              <Edit3 className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onDeleteDoctor(doc.id)}
+                              aria-label={`حذف ${doc.fullName}`}
+                              className="rounded border border-slate-200 p-1.5 text-red-600 hover:bg-red-50"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Pagination Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600">
+              <div className="flex items-center gap-2">
+                <span>
+                  عرض {pagedDoctors.length} من أصل {filteredDoctors.length} طبيباً
+                </span>
+                <label htmlFor="doc-page-size" className="sr-only">
+                  عدد الصفوف
+                </label>
+                <select
+                  id="doc-page-size"
+                  value={pageSize}
+                  onChange={(e) => {
+                    setPageSize(Number(e.target.value));
+                    setPageIndex(0);
+                  }}
+                  className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                >
+                  <option value={25}>25 لكل صفحة</option>
+                  <option value={50}>50 لكل صفحة</option>
+                  <option value={0}>عرض الكل</option>
+                </select>
+              </div>
+
+              {pageSize !== 0 && totalPages > 1 && (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={safePageIndex === 0}
+                    onClick={() => setPageIndex((p) => Math.max(0, p - 1))}
+                    className="rounded border border-slate-300 bg-white px-2.5 py-1 font-medium disabled:opacity-40"
+                  >
+                    السابق
+                  </button>
+                  <span className="font-mono-tabular">
+                    {safePageIndex + 1} / {totalPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={safePageIndex >= totalPages - 1}
+                    onClick={() => setPageIndex((p) => Math.min(totalPages - 1, p + 1))}
+                    className="rounded border border-slate-300 bg-white px-2.5 py-1 font-medium disabled:opacity-40"
+                  >
+                    التالي
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: Specialties & Seats */}
+      {activeTab === 'specialties' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-5 py-4">
+            <div>
+              <h2 className="font-display text-base font-bold text-slate-900">
+                إدارة المقاعد والوسوم للاختصاصات الـ 32
+              </h2>
+              <p className="text-xs text-slate-500">
+                أي تغيير في عدد المقاعد يعيد تشغيل خوارزمية التوزيع تلقائياً ولحظياً.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-4 text-xs font-semibold">
+              <span className="font-mono-tabular text-slate-800">
+                إجمالي المقاعد: {allocation.totalSeats}
+              </span>
+              <span className="font-mono-tabular text-teal-700">
+                المشغولة: {allocation.filledSeats}
+              </span>
+              <span className="font-mono-tabular text-slate-600">
+                الشاغرة: {Math.max(0, allocation.totalSeats - allocation.filledSeats - allocation.heldSeats)}
+              </span>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-right text-xs sm:text-sm">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                    <th className="px-3 py-2.5 font-semibold w-12">ت</th>
+                    <th className="px-3 py-2.5 font-semibold">الاختصاص</th>
+                    <th className="px-3 py-2.5 font-semibold w-44">عدد المقاعد</th>
+                    <th className="px-3 py-2.5 font-semibold w-24">المشغولة</th>
+                    <th className="px-3 py-2.5 font-semibold w-24">الشاغر</th>
+                    <th className="px-3 py-2.5 font-semibold">الوسوم العرضية</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {state.specialties.map((spec) => {
+                    const filled = (allocation.bySpecialtyId[spec.id] || []).length;
+                    const rem = allocation.remainingSeatsBySpecialty[spec.id] ?? 0;
+                    const held = allocation.heldSeatsBySpecialty[spec.id] ?? 0;
+
+                    return (
+                      <tr key={spec.id} className="hover:bg-slate-50">
+                        <td className="px-3 py-2.5 font-mono-tabular text-slate-500">
+                          {String(spec.order).padStart(2, '0')}
+                        </td>
+                        <td className="px-3 py-2.5 font-semibold text-slate-900">{spec.name}</td>
+                        <td className="px-3 py-2.5">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={spec.seats <= 0}
+                              onClick={() =>
+                                onUpdateSpecialtySeats(spec.id, Math.max(0, spec.seats - 1))
+                              }
+                              aria-label={`إنقاص مقاعد ${spec.name}`}
+                              className="rounded border border-slate-300 bg-white p-1.5 text-slate-700 hover:bg-slate-100 disabled:opacity-35"
+                            >
+                              <Minus className="h-3.5 w-3.5" />
+                            </button>
+                            <input
+                              type="number"
+                              min={0}
+                              aria-label={`عدد مقاعد ${spec.name}`}
+                              value={spec.seats}
+                              onChange={(e) => {
+                                const val = Math.max(0, Math.floor(Number(e.target.value) || 0));
+                                onUpdateSpecialtySeats(spec.id, val);
+                              }}
+                              className="w-16 rounded border border-slate-300 px-2 py-1 text-center font-mono-tabular text-xs font-bold text-slate-900"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => onUpdateSpecialtySeats(spec.id, spec.seats + 1)}
+                              aria-label={`زيادة مقاعد ${spec.name}`}
+                              className="rounded border border-slate-300 bg-white p-1.5 text-slate-700 hover:bg-slate-100"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5 font-mono-tabular font-semibold text-teal-700">
+                          {filled}
+                        </td>
+                        <td className="px-3 py-2.5 font-mono-tabular text-slate-600">
+                          {rem}
+                          {held > 0 && (
+                            <span className="mr-1 text-amber-700">(+{held} تعادل)</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {ALL_SPECIALTY_TAGS.map((tag) => {
+                              const active = spec.tags.includes(tag);
+                              const st = getTagStyle(tag);
+                              return (
+                                <button
+                                  key={tag}
+                                  type="button"
+                                  onClick={() => onToggleSpecialtyTag(spec.id, tag)}
+                                  className={`rounded border px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                                    active
+                                      ? st.className
+                                      : 'border-slate-200 bg-white text-slate-400 hover:text-slate-700'
+                                  }`}
+                                >
+                                  {tag}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: Reports & Audit Logs */}
+      {activeTab === 'reports' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+            <div className="rounded-xl border border-slate-200 bg-white p-5 flex flex-col justify-between">
+              <div>
+                <h2 className="font-display text-base font-bold text-slate-900">
+                  تصدير النتائج النهائية Excel
+                </h2>
+                <p className="mt-1 text-xs text-slate-500">
+                  ملف Excel متعدد الأوراق يحتوي على ملخص الاختصاصات، النتائج التفصيلية، وقائمة
+                  الاحتياط.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  exportResultsExcel(state.specialties, state.doctors, allocation)
+                }
+                className="mt-4 inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-700 px-4 py-2.5 text-xs font-semibold text-white hover:bg-emerald-800"
+              >
+                <FileSpreadsheet className="h-4 w-4" />
+                <span>تحميل النتائج (.xlsx)</span>
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-white p-5 flex flex-col justify-between">
+              <div>
+                <h2 className="font-display text-base font-bold text-slate-900">
+                  التقرير الرسمي للطباعة PDF
+                </h2>
+                <p className="mt-1 text-xs text-slate-500">
+                  تنسيق رسمي خاص بدائرة صحة كركوك جاهز للطباعة أو الحفظ بصيغة PDF مع التواقيع.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenPrint}
+                className="mt-4 inline-flex items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white hover:bg-slate-800"
+              >
+                <Printer className="h-4 w-4" />
+                <span>معاينة وطباعة PDF</span>
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-white p-5 flex flex-col justify-between">
+              <div>
+                <h2 className="font-display text-base font-bold text-slate-900">
+                  جدول الحسابات وكلمات المرور
+                </h2>
+                <p className="mt-1 text-xs text-slate-500">
+                  تصدير أسماء المستخدمين وكلمات المرور الفردية لجميع الأطباء لتوزيعها رسمياً.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => exportCredentialsExcel(state.doctors)}
+                className="mt-4 inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+              >
+                <FileSpreadsheet className="h-4 w-4 text-emerald-700" />
+                <span>تصدير الحسابات (.xlsx)</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Audit Logs */}
+          <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+            <div className="flex flex-col gap-3 border-b border-slate-200 p-4 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <h2 className="font-display text-base font-bold text-slate-900">
+                  سجل التدقيق والحركات (Audit Logs)
+                </h2>
+                <p className="text-xs text-slate-500">
+                  توثيق زمني لجميع تعديلات الأطباء وحركات الإدارة.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="search"
+                  value={logSearch}
+                  onChange={(e) => setLogSearch(e.target.value)}
+                  placeholder="بحث في السجل..."
+                  className="rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs focus:border-teal-700 focus:bg-white focus:outline-none"
+                />
+                <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+                  {(
+                    [
+                      ['all', 'الكل'],
+                      ['admin', 'الإدارة'],
+                      ['doctor', 'الأطباء'],
+                      ['system', 'النظام'],
+                    ] as const
+                  ).map(([rk, lbl]) => (
+                    <button
+                      key={rk}
+                      type="button"
+                      onClick={() => setLogRoleFilter(rk)}
+                      className={`rounded px-2.5 py-1 text-xs font-medium ${
+                        logRoleFilter === rk
+                          ? 'bg-white text-slate-900 shadow-sm'
+                          : 'text-slate-600'
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto max-h-[520px] overflow-y-auto">
+              <table className="w-full text-right text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                    <th className="px-4 py-2.5 font-semibold w-44">التاريخ والوقت</th>
+                    <th className="px-4 py-2.5 font-semibold w-28">الجهة</th>
+                    <th className="px-4 py-2.5 font-semibold w-44">المنفّذ</th>
+                    <th className="px-4 py-2.5 font-semibold">التفاصيل</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredLogs.map((log) => (
+                    <tr key={log.id} className="hover:bg-slate-50">
+                      <td className="px-4 py-2.5 font-mono-tabular text-slate-500">
+                        {new Date(log.timestamp).toLocaleString('ar-IQ', {
+                          year: 'numeric',
+                          month: '2-digit',
+                          day: '2-digit',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </td>
+                      <td className="px-4 py-2.5 font-semibold text-slate-700">
+                        {log.actorRole === 'admin'
+                          ? 'الإدارة'
+                          : log.actorRole === 'doctor'
+                            ? 'طبيب'
+                            : 'النظام'}
+                      </td>
+                      <td className="px-4 py-2.5 font-medium text-slate-900">
+                        {log.actorName}
+                      </td>
+                      <td className="px-4 py-2.5 text-slate-700">{log.summary}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {activeTab === 'testsuite' && (
+        <TestSuitePanel
+          state={state}
+          hasTieHandler={typeof onResolveTie === 'function'}
+          hasSubmissionHandler={typeof onToggleSubmission === 'function'}
+          hasFinalizeHandler={typeof onToggleFinalized === 'function'}
+          hasPrintHandler={typeof onOpenPrint === 'function'}
+        />
+      )}
+
+      {/* Modals */}
+      <DoctorEditModal
+        isOpen={isEditModalOpen}
+        doctor={editingDoctor}
+        nextSeq={nextSeq}
+        specialties={state.specialties}
+        onClose={() => setIsEditModalOpen(false)}
+        onSave={onSaveDoctor}
+      />
+
+      <JsonPasteModal
+        isOpen={isJsonModalOpen}
+        onClose={() => setIsJsonModalOpen(false)}
+        specialties={state.specialties}
+        onImportDoctors={(docs) => {
+          onImportDoctorsList(docs, 'مصفوفة JSON');
+          setStatusNotice({
+            type: 'success',
+            text: `تم استيراد ${docs.length} طبيباً من JSON وتحديث التوزيع العام فوراً.`,
+          });
+        }}
+      />
+    </div>
+  );
+};

@@ -1,0 +1,106 @@
+export type SpecialtyTag = 'MAJOR' | 'MINOR' | 'حافز' | 'شحيح' | 'محفظة';
+
+export const ALL_SPECIALTY_TAGS: SpecialtyTag[] = [
+  'MAJOR',
+  'MINOR',
+  'حافز',
+  'شحيح',
+  'محفظة',
+];
+
+export interface Specialty {
+  id: string;
+  order: number;
+  name: string;
+  seats: number;
+  tags: SpecialtyTag[];
+}
+
+export type DoctorGender = 'ذكر' | 'أنثى';
+
+export interface Doctor {
+  id: string;
+  seq: number;
+  fullName: string;
+  gpa: number;
+  gender: DoctorGender;
+  residence: string;
+  workplace: string;
+  notes: string;
+  username: string;
+  password: string;
+  preferences: string[]; // ordered array of specialty IDs
+}
+
+export interface TieConflict {
+  id: string;
+  gpa: number;
+  specialtyId: string;
+  specialtyName: string;
+  availableSeats: number;
+  tiedDoctorIds: string[];
+}
+
+export type DoctorAllocationStatus = 'accepted' | 'waitlist' | 'tie_pending';
+
+export interface DoctorAllocation {
+  doctorId: string;
+  status: DoctorAllocationStatus;
+  specialtyId: string | null;
+  specialtyName: string | null;
+  matchedChoiceRank: number | null; // 1-indexed rank in doctor's preferences
+  tieConflictId?: string;
+}
+
+export interface AllocationResult {
+  byDoctorId: Record<string, DoctorAllocation>;
+  bySpecialtyId: Record<string, string[]>;
+  waitlistDoctorIds: string[];
+  tiePendingDoctorIds: string[];
+  conflicts: TieConflict[];
+  remainingSeatsBySpecialty: Record<string, number>;
+  heldSeatsBySpecialty: Record<string, number>;
+  totalSeats: number;
+  filledSeats: number;
+  heldSeats: number;
+}
+
+export type AuditActorRole = 'admin' | 'doctor' | 'system';
+
+export interface AuditLogEntry {
+  id: string;
+  timestamp: string;
+  actorRole: AuditActorRole;
+  actorName: string;
+  actionType:
+    | 'PREFERENCES_UPDATED'
+    | 'SEATS_UPDATED'
+    | 'TAGS_UPDATED'
+    | 'TIE_RESOLVED'
+    | 'TIE_RESET'
+    | 'SUBMISSION_TOGGLED'
+    | 'FINALIZED_TOGGLED'
+    | 'PASSWORDS_GENERATED'
+    | 'DOCTOR_SAVED'
+    | 'DATA_IMPORTED'
+    | 'DATA_EXPORTED'
+    | 'SYSTEM_RESET';
+  summary: string;
+}
+
+export interface SystemSettings {
+  submissionOpen: boolean;
+  isFinalized: boolean;
+  showTagsPublicly: boolean;
+  adminPassword: string;
+  finalizedAt: string | null;
+}
+
+export interface SystemState {
+  specialties: Specialty[];
+  doctors: Doctor[];
+  // Keyed by TieConflict.id (`${gpa.toFixed(4)}__${specialtyId}`), value is ordered doctor IDs (highest priority first)
+  tieResolutions: Record<string, string[]>;
+  settings: SystemSettings;
+  auditLogs: AuditLogEntry[];
+}

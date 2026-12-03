@@ -1,0 +1,8 @@
+{
+  "name": "نظام التوزيع الإلكتروني للاختصاصات الطبية — دائرة صحة كركوك",
+  "description": "منصة إدارية متكاملة لإدارة التوزيع الإلكتروني للاختصاصات الطبية والمفاضلة التلقائية في دائرة صحة كركوك",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
