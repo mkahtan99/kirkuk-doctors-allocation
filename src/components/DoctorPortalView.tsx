@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Lock,
   ArrowUp,
@@ -14,6 +14,8 @@ import {
   EyeOff,
   Search,
   RotateCcw,
+  ChevronDown,
+  X,
 } from 'lucide-react';
 import {
   AllocationResult,
@@ -33,6 +35,15 @@ interface DoctorPortalViewProps {
   onSavePreferences: (doctorId: string, preferences: string[]) => void;
 }
 
+const normalizeArabicSearch = (text: string): string =>
+  text
+    .trim()
+    .toLowerCase()
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه');
+
 export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
   doctors,
   specialties,
@@ -43,15 +54,52 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
   onLogoutDoctor,
   onSavePreferences,
 }) => {
-  const [usernameInput, setUsernameInput] = useState('');
+  const [selectedDoctorId, setSelectedDoctorId] = useState('');
+  const [doctorQuery, setDoctorQuery] = useState('');
+  const [isDropdownOpen, setIsDropdownOpen] = useState(false);
+  const [highlightedIndex, setHighlightedIndex] = useState<number>(-1);
   const [passwordInput, setPasswordInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
+  const dropdownRef = useRef<HTMLDivElement>(null);
 
   const currentDoctor = useMemo(
     () => doctors.find((d) => d.id === loggedInDoctorId) || null,
     [doctors, loggedInDoctorId]
   );
+
+  const sortedDoctors = useMemo(
+    () => [...doctors].sort((a, b) => a.seq - b.seq),
+    [doctors]
+  );
+
+  const selectedDoctor = useMemo(
+    () => doctors.find((d) => d.id === selectedDoctorId) || null,
+    [doctors, selectedDoctorId]
+  );
+
+  const filteredDoctors = useMemo(() => {
+    const raw = doctorQuery.trim();
+    if (!raw) return sortedDoctors;
+    if (selectedDoctor && raw === selectedDoctor.fullName) {
+      return sortedDoctors;
+    }
+    const qNorm = normalizeArabicSearch(raw);
+    return sortedDoctors.filter((d) => {
+      const nameNorm = normalizeArabicSearch(d.fullName);
+      return nameNorm.includes(qNorm) || String(d.seq) === raw;
+    });
+  }, [sortedDoctors, doctorQuery, selectedDoctor]);
+
+  useEffect(() => {
+    const handleClickOutside = (event: MouseEvent) => {
+      if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
+        setIsDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
 
   const [draftPreferences, setDraftPreferences] = useState<string[]>([]);
   const [specSearch, setSpecSearch] = useState('');
@@ -79,33 +127,43 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
     return draftPreferences.some((id, idx) => id !== currentDoctor.preferences[idx]);
   }, [currentDoctor, draftPreferences]);
 
+  const handleSelectDoctor = (doc: Doctor) => {
+    setSelectedDoctorId(doc.id);
+    setDoctorQuery(doc.fullName);
+    setIsDropdownOpen(false);
+    setHighlightedIndex(-1);
+    setLoginError(null);
+  };
+
+  const handleClearDoctor = () => {
+    setSelectedDoctorId('');
+    setDoctorQuery('');
+    setHighlightedIndex(-1);
+    setLoginError(null);
+    setIsDropdownOpen(true);
+  };
+
   const handleLoginSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError(null);
-    const uname = usernameInput.trim().toLowerCase();
+    if (!selectedDoctor) {
+      setLoginError('يرجى اختيار اسمك من قائمة الأطباء أولاً.');
+      return;
+    }
     const pwd = passwordInput.trim();
-    if (!uname || !pwd) {
-      setLoginError('يرجى إدخال اسم المستخدم وكلمة المرور.');
+    if (!pwd) {
+      setLoginError('يرجى إدخال كلمة المرور.');
       return;
     }
-    const found = doctors.find(
-      (d) => d.username.toLowerCase() === uname && d.password === pwd
-    );
-    if (!found) {
-      setLoginError('اسم المستخدم أو كلمة المرور غير صحيحة.');
+    if (selectedDoctor.password !== pwd) {
+      setLoginError('كلمة المرور غير صحيحة.');
       return;
     }
-    onLoginDoctor(found.id);
-    setUsernameInput('');
+    onLoginDoctor(selectedDoctor.id);
+    setSelectedDoctorId('');
+    setDoctorQuery('');
     setPasswordInput('');
-  };
-
-  const handleQuickDemoLogin = (seqNumber: number) => {
-    const doc = doctors.find((d) => d.seq === seqNumber) || doctors[0];
-    if (doc) {
-      setLoginError(null);
-      onLoginDoctor(doc.id);
-    }
+    setIsDropdownOpen(false);
   };
 
   const handleMove = (index: number, direction: -1 | 1) => {
@@ -155,9 +213,6 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
   };
 
   if (!currentDoctor) {
-    const sampleFirst = doctors.find((d) => d.seq === 1) || doctors[0];
-    const sampleTie = doctors.find((d) => d.seq === 4);
-
     return (
       <div className="mx-auto max-w-lg px-4 py-12 sm:px-6">
         <div className="rounded-xl border border-slate-200 bg-white p-6 sm:p-8">
@@ -167,29 +222,159 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
               بوابة دخول الطبيب المتقدم
             </h1>
             <p className="mt-1 text-xs text-slate-500">
-              أدخل اسم المستخدم وكلمة المرور الفردية المسلمة من شعبة التدريب والتطوير لترتيب
-              رغبات الاختصاصات.
+              اختر اسمك من القائمة وأدخل كلمة المرور الفردية المسلمة من شعبة التدريب والتطوير
+              لترتيب رغبات الاختصاصات.
             </p>
           </div>
 
           <form onSubmit={handleLoginSubmit} className="mt-5 space-y-4">
-            <div>
+            <div ref={dropdownRef} className="relative">
               <label
-                htmlFor="doctor-username"
+                htmlFor="doctor-selector"
                 className="block text-xs font-semibold text-slate-700 mb-1.5"
               >
-                اسم المستخدم
+                اسم الطبيب ({sortedDoctors.length})
               </label>
-              <input
-                id="doctor-username"
-                type="text"
-                dir="ltr"
-                value={usernameInput}
-                onChange={(e) => setUsernameInput(e.target.value)}
-                placeholder="doc001"
-                autoComplete="username"
-                className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none"
-              />
+              <div className="relative">
+                <Search className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  id="doctor-selector"
+                  type="text"
+                  role="combobox"
+                  aria-expanded={isDropdownOpen}
+                  aria-controls="doctor-listbox"
+                  aria-autocomplete="list"
+                  value={doctorQuery}
+                  onFocus={() => setIsDropdownOpen(true)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setDoctorQuery(val);
+                    setIsDropdownOpen(true);
+                    setHighlightedIndex(0);
+                    if (selectedDoctor && val !== selectedDoctor.fullName) {
+                      setSelectedDoctorId('');
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      setIsDropdownOpen(true);
+                      setHighlightedIndex((prev) =>
+                        filteredDoctors.length === 0
+                          ? -1
+                          : Math.min(prev + 1, filteredDoctors.length - 1)
+                      );
+                    } else if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      setHighlightedIndex((prev) => Math.max(prev - 1, 0));
+                    } else if (e.key === 'Enter' && isDropdownOpen && highlightedIndex >= 0) {
+                      const candidate = filteredDoctors[highlightedIndex];
+                      if (candidate) {
+                        e.preventDefault();
+                        handleSelectDoctor(candidate);
+                      }
+                    } else if (e.key === 'Escape') {
+                      setIsDropdownOpen(false);
+                    }
+                  }}
+                  placeholder="ابحث واختر اسمك من القائمة..."
+                  autoComplete="off"
+                  className="w-full rounded-lg border border-slate-300 bg-slate-50 py-2.5 pr-9 pl-16 text-sm text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none"
+                />
+                <div className="absolute left-2 top-1/2 flex -translate-y-1/2 items-center gap-0.5">
+                  {(doctorQuery || selectedDoctorId) && (
+                    <button
+                      type="button"
+                      onClick={handleClearDoctor}
+                      aria-label="مسح اختيار الطبيب"
+                      className="rounded p-1 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setIsDropdownOpen((prev) => !prev)}
+                    aria-label={isDropdownOpen ? 'إغلاق قائمة الأطباء' : 'فتح قائمة الأطباء'}
+                    className="rounded p-1 text-slate-500 hover:bg-slate-200/70 hover:text-slate-900"
+                  >
+                    <ChevronDown
+                      className={`h-4 w-4 transition-transform ${
+                        isDropdownOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+                </div>
+              </div>
+
+              {isDropdownOpen && (
+                <ul
+                  id="doctor-listbox"
+                  role="listbox"
+                  aria-label="قائمة الأطباء المتقدمين"
+                  className="absolute z-30 mt-1.5 max-h-64 w-full overflow-y-auto rounded-lg border border-slate-200 bg-white py-1 shadow-lg"
+                >
+                  {filteredDoctors.length === 0 ? (
+                    <li className="px-3.5 py-3 text-center text-xs text-slate-500">
+                      لا يوجد طبيب مطابق لنتيجة البحث.
+                    </li>
+                  ) : (
+                    filteredDoctors.map((doc, idx) => {
+                      const isSelected = doc.id === selectedDoctorId;
+                      const isHighlighted = idx === highlightedIndex;
+                      return (
+                        <li key={doc.id} role="none">
+                          <button
+                            type="button"
+                            role="option"
+                            aria-selected={isSelected}
+                            onClick={() => handleSelectDoctor(doc)}
+                            className={`flex w-full items-center justify-between gap-2 px-3.5 py-2 text-right text-sm transition-colors ${
+                              isSelected
+                                ? 'bg-teal-50 font-semibold text-teal-900'
+                                : isHighlighted
+                                  ? 'bg-slate-100 text-slate-900'
+                                  : 'text-slate-800 hover:bg-slate-50'
+                            }`}
+                          >
+                            <span className="truncate">{doc.fullName}</span>
+                            <span className="font-mono-tabular shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-500">
+                              #{doc.seq}
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    })
+                  )}
+                </ul>
+              )}
+            </div>
+
+            <div>
+              <label
+                htmlFor="doctor-readonly-gpa"
+                className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 mb-1.5"
+              >
+                <span>المعدل التراكمي</span>
+                <span className="text-[11px] font-normal text-slate-400">(للقراءة فقط)</span>
+              </label>
+              <div className="relative">
+                <input
+                  id="doctor-readonly-gpa"
+                  type="text"
+                  readOnly
+                  tabIndex={-1}
+                  dir="ltr"
+                  value={selectedDoctor ? String(Number(selectedDoctor.gpa.toFixed(5))) : ''}
+                  placeholder="يظهر تلقائياً عند اختيار اسم الطبيب"
+                  className={`w-full rounded-lg border border-slate-200 bg-slate-100 px-3 py-2.5 pl-9 text-sm font-semibold focus:outline-none cursor-default ${
+                    selectedDoctor
+                      ? 'font-mono-tabular text-teal-800'
+                      : 'text-right text-xs font-normal text-slate-400'
+                  }`}
+                />
+                <Lock className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              </div>
             </div>
 
             <div>
@@ -206,7 +391,7 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
                   dir="ltr"
                   value={passwordInput}
                   onChange={(e) => setPasswordInput(e.target.value)}
-                  placeholder="KRK-XXXXXX"
+                  placeholder="••••••••"
                   autoComplete="current-password"
                   className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2.5 pl-10 text-sm text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none"
                 />
@@ -238,35 +423,6 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
               تسجيل الدخول لبوابة الرغبات
             </button>
           </form>
-
-          {/* Quick Test Accounts */}
-          {(sampleFirst || sampleTie) && (
-            <div className="mt-6 border-t border-slate-100 pt-4">
-              <p className="text-xs font-medium text-slate-500 mb-2.5">
-                دخول سريع للمعاينة والاختبار:
-              </p>
-              <div className="flex flex-col gap-2 sm:flex-row">
-                {sampleFirst && (
-                  <button
-                    type="button"
-                    onClick={() => handleQuickDemoLogin(sampleFirst.seq)}
-                    className="flex-1 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100"
-                  >
-                    حساب {sampleFirst.username} (التسلسل {sampleFirst.seq})
-                  </button>
-                )}
-                {sampleTie && (
-                  <button
-                    type="button"
-                    onClick={() => handleQuickDemoLogin(sampleTie.seq)}
-                    className="flex-1 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100"
-                  >
-                    حساب {sampleTie.username} (التسلسل {sampleTie.seq})
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
         </div>
       </div>
     );
