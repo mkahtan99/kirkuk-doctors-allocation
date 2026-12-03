@@ -9,6 +9,7 @@ import { runGlobalAllocation } from './engine/allocator';
 import { testFirestoreConnection } from './firebase';
 import {
   batchUpdateDoctorsInCloud,
+  changeAdminPasswordInCloud,
   deleteDoctorInCloud,
   replaceAllDoctorsInCloud,
   replaceFullStateInCloud,
@@ -19,6 +20,7 @@ import {
   subscribeToFirestoreState,
   updateSpecialtyInCloud,
   updateSystemConfigInCloud,
+  verifyAdminPasswordFromFirestore,
 } from './services/firestoreService';
 import {
   AuditActorRole,
@@ -505,6 +507,77 @@ export default function App() {
     }
   };
 
+  const handleVerifyAdminLogin = async (enteredPassword: string): Promise<boolean> => {
+    const result = await verifyAdminPasswordFromFirestore(
+      enteredPassword,
+      stateRef.current.settings.adminPassword
+    );
+    if (result.source === 'firestore') {
+      setCloudStatus('connected');
+      setCloudStatusDetail('متصل لحظياً بقاعدة بيانات Cloud Firestore');
+      if (stateRef.current.settings.adminPassword !== result.storedPassword) {
+        setState((curr) => ({
+          ...curr,
+          settings: {
+            ...curr.settings,
+            adminPassword: result.storedPassword,
+          },
+        }));
+      }
+    }
+    return result.valid;
+  };
+
+  const handleChangeAdminPassword = async (
+    currentPassword: string,
+    newPassword: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const verification = await verifyAdminPasswordFromFirestore(
+      currentPassword,
+      stateRef.current.settings.adminPassword
+    );
+    if (!verification.valid) {
+      return {
+        ok: false,
+        error: 'كلمة المرور الحالية غير صحيحة.',
+      };
+    }
+
+    const prev = stateRef.current;
+    const log = makeLog(
+      'admin',
+      'المشرف العام',
+      'ADMIN_PASSWORD_CHANGED',
+      'تم تغيير كلمة مرور لوحة الإدارة وتحديثها في قاعدة البيانات.'
+    );
+
+    try {
+      const nextSettings = await changeAdminPasswordInCloud(
+        prev.settings,
+        prev.tieResolutions,
+        newPassword,
+        log
+      );
+      setState((curr) => ({
+        ...curr,
+        settings: nextSettings,
+        auditLogs: [log, ...curr.auditLogs],
+      }));
+      setCloudStatus('connected');
+      setCloudStatusDetail('متصل لحظياً بقاعدة بيانات Cloud Firestore');
+      return { ok: true };
+    } catch (err) {
+      setCloudStatus('disconnected');
+      setCloudStatusDetail(
+        err instanceof Error ? err.message : 'تعذر تحديث كلمة مرور الإدارة في Firestore'
+      );
+      return {
+        ok: false,
+        error: 'تعذر حفظ كلمة المرور الجديدة في قاعدة البيانات السحابية. تحقق من الاتصال وحاول مجدداً.',
+      };
+    }
+  };
+
   const handleNavigate = (section: AppSection) => {
     setActiveSection(section);
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
@@ -550,6 +623,7 @@ export default function App() {
             state={state}
             allocation={allocation}
             isAdminAuthenticated={isAdminAuthenticated}
+            onVerifyAdminLogin={handleVerifyAdminLogin}
             onAuthenticateAdmin={() => setIsAdminAuthenticated(true)}
             onLogoutAdmin={() => setIsAdminAuthenticated(false)}
             onToggleSubmission={handleToggleSubmission}
@@ -567,6 +641,7 @@ export default function App() {
             onResetToDefaults={handleResetToDefaults}
             onOpenPrint={() => setIsPrintOpen(true)}
             onSeedCloudDatabase={handleSeedCloudDatabase}
+            onChangeAdminPassword={handleChangeAdminPassword}
           />
         )}
       </main>

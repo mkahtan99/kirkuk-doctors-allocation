@@ -1,0 +1,73 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { runGlobalAllocation } from '../engine/allocator';
+import { Doctor, Specialty } from '../types/allocation';
+import {
+  canSubmitDoctorPreferences,
+  getCompletedDoctorsSorted,
+  MIN_DOCTOR_PREFERENCES,
+} from './allocationViews';
+
+function makeSpec(id: string, order: number, name: string, seats: number): Specialty {
+  return { id, order, name, seats, tags: ['MAJOR'] };
+}
+
+function makeDoc(
+  id: string,
+  seq: number,
+  fullName: string,
+  gpa: number,
+  preferences: string[]
+): Doctor {
+  return {
+    id,
+    seq,
+    fullName,
+    gpa,
+    gender: 'ذكر',
+    residence: 'كركوك',
+    workplace: 'دائرة صحة كركوك',
+    notes: '',
+    username: id,
+    password: '123',
+    preferences,
+  };
+}
+
+test('excludes unsubmitted doctors and sorts completed doctors strictly descending by GPA', () => {
+  const specs = [makeSpec('sp1', 1, 'الباطنية', 1), makeSpec('sp2', 2, 'الجراحة', 1)];
+  const doctors = [
+    makeDoc('d1', 1, 'طبيب لم يقدم', 88.5, []),
+    makeDoc('d2', 2, 'طبيب ثاني', 75.12345, ['sp1', 'sp2']),
+    makeDoc('d3', 3, 'طبيب أول', 82.9, ['sp1']),
+    makeDoc('d4', 4, 'طبيب احتياط', 60.5, ['sp1']),
+  ];
+  const allocation = runGlobalAllocation(specs, doctors, {});
+
+  const { totalCompletedCount, filteredCompleted } = getCompletedDoctorsSorted(
+    doctors,
+    allocation
+  );
+  assert.equal(totalCompletedCount, 3);
+  assert.deepEqual(
+    filteredCompleted.map((d) => d.id),
+    ['d3', 'd2', 'd4']
+  );
+
+  const searchRes = getCompletedDoctorsSorted(doctors, allocation, 'الباطنية');
+  assert.equal(searchRes.totalCompletedCount, 3);
+  assert.deepEqual(
+    searchRes.filteredCompleted.map((d) => d.id),
+    ['d3']
+  );
+});
+
+test('enforces minimum 10 specialties before allowing preference submission', () => {
+  assert.equal(MIN_DOCTOR_PREFERENCES, 10);
+  assert.equal(canSubmitDoctorPreferences([]), false);
+  assert.equal(canSubmitDoctorPreferences(['s1', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9']), false);
+  assert.equal(
+    canSubmitDoctorPreferences(['s1', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9', 's10']),
+    true
+  );
+});

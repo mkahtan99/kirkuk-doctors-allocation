@@ -20,6 +20,10 @@ import {
   SystemSettings,
   SystemState,
 } from '../types/allocation';
+import {
+  DEFAULT_ADMIN_PASSWORD,
+  resolveAdminPasswordFromDoc,
+} from '../utils/adminAuth';
 
 const COL_DOCTORS = 'doctors';
 const COL_SPECIALTIES = 'specialties';
@@ -79,8 +83,13 @@ function serializeSystemConfig(
   settings: SystemSettings,
   tieResolutions: Record<string, string[]>
 ): Record<string, unknown> {
+  const effectiveAdminPassword =
+    settings.adminPassword && settings.adminPassword.trim().length > 0
+      ? settings.adminPassword.trim()
+      : DEFAULT_ADMIN_PASSWORD;
   return {
-    settings: { ...settings },
+    adminPassword: effectiveAdminPassword,
+    settings: { ...settings, adminPassword: effectiveAdminPassword },
     tieResolutions: { ...tieResolutions },
     updatedAt: new Date().toISOString(),
   };
@@ -260,12 +269,17 @@ export function subscribeToFirestoreState(
       }
       if (!snapshot.exists()) return;
       const data = snapshot.data() as {
+        adminPassword?: unknown;
         settings?: SystemSettings;
         tieResolutions?: Record<string, string[]>;
       };
+      const resolvedAdminPassword = resolveAdminPasswordFromDoc(data);
       if (data.settings) {
         callbacks.onSystemConfigSnapshot(
-          data.settings,
+          {
+            ...data.settings,
+            adminPassword: resolvedAdminPassword,
+          },
           data.tieResolutions ?? {}
         );
       }
@@ -328,6 +342,80 @@ export async function saveDoctorPreferencesInCloud(
     ]);
   } catch (error) {
     logFirestoreError(error, OperationType.UPDATE, `${COL_DOCTORS}/${doctor.id}`);
+    throw error;
+  }
+}
+
+export interface AdminVerifyResult {
+  valid: boolean;
+  source: 'firestore' | 'local-fallback';
+  storedPassword: string;
+}
+
+export async function verifyAdminPasswordFromFirestore(
+  enteredPassword: string,
+  fallbackLocalPassword?: string
+): Promise<AdminVerifyResult> {
+  const candidate = enteredPassword.trim();
+  try {
+    const snap = await getDocFromServer(doc(db, COL_SYSTEM, DOC_SYSTEM_CONFIG));
+    const storedPassword = snap.exists()
+      ? resolveAdminPasswordFromDoc(snap.data())
+      : DEFAULT_ADMIN_PASSWORD;
+    return {
+      valid: candidate === storedPassword,
+      source: 'firestore',
+      storedPassword,
+    };
+  } catch (error) {
+    logFirestoreError(
+      error,
+      OperationType.GET,
+      `${COL_SYSTEM}/${DOC_SYSTEM_CONFIG}`
+    );
+    const fallback =
+      fallbackLocalPassword && fallbackLocalPassword.trim().length > 0
+        ? fallbackLocalPassword.trim()
+        : DEFAULT_ADMIN_PASSWORD;
+    return {
+      valid: candidate === fallback,
+      source: 'local-fallback',
+      storedPassword: fallback,
+    };
+  }
+}
+
+export async function changeAdminPasswordInCloud(
+  currentSettings: SystemSettings,
+  tieResolutions: Record<string, string[]>,
+  newPassword: string,
+  log: AuditLogEntry
+): Promise<SystemSettings> {
+  const cleanNewPassword = newPassword.trim();
+  const nextSettings: SystemSettings = {
+    ...currentSettings,
+    adminPassword: cleanNewPassword,
+  };
+  try {
+    await commitBatchInChunks([
+      {
+        type: 'set',
+        ref: doc(db, COL_SYSTEM, DOC_SYSTEM_CONFIG),
+        data: serializeSystemConfig(nextSettings, tieResolutions),
+      },
+      {
+        type: 'set',
+        ref: doc(db, COL_AUDIT_LOGS, log.id),
+        data: serializeAuditLog(log),
+      },
+    ]);
+    return nextSettings;
+  } catch (error) {
+    logFirestoreError(
+      error,
+      OperationType.UPDATE,
+      `${COL_SYSTEM}/${DOC_SYSTEM_CONFIG}`
+    );
     throw error;
   }
 }

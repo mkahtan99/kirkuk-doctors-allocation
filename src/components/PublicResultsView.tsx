@@ -19,6 +19,7 @@ import {
 } from '../types/allocation';
 import { getTagStyle } from '../data/seedData';
 import { exportResultsExcel } from '../utils/importExport';
+import { getCompletedDoctorsSorted } from '../utils/allocationViews';
 
 interface PublicResultsViewProps {
   specialties: Specialty[];
@@ -29,7 +30,7 @@ interface PublicResultsViewProps {
 }
 
 type SeatFilter = 'all' | 'available' | 'full' | 'zero';
-type ViewMode = 'specialties' | 'doctors';
+type ViewMode = 'specialties' | 'doctors' | 'completed';
 
 export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
   specialties,
@@ -91,6 +92,11 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
         );
       });
   }, [doctors, allocation, query]);
+
+  const { totalCompletedCount, filteredCompleted: completedDoctorsForTable } = useMemo(
+    () => getCompletedDoctorsSorted(doctors, allocation, searchQuery),
+    [doctors, allocation, searchQuery]
+  );
 
   const filteredWaitlist = useMemo(() => {
     const ids = [...allocation.tiePendingDoctorIds, ...allocation.waitlistDoctorIds];
@@ -254,7 +260,7 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+            <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1">
               <button
                 type="button"
                 onClick={() => setViewMode('specialties')}
@@ -276,6 +282,17 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
                 }`}
               >
                 جدول الأطباء الشامل
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('completed')}
+                className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  viewMode === 'completed'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                المكملون للترشيح (حسب المعدل)
               </button>
             </div>
 
@@ -529,7 +546,7 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
             </div>
           )}
         </div>
-      ) : (
+      ) : viewMode === 'doctors' ? (
         /* Unified Sorted Table of All Doctors */
         <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
           <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
@@ -582,6 +599,89 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
               </tbody>
             </table>
           </div>
+        </section>
+      ) : (
+        /* Completed Applicants Sorted by GPA */
+        <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3.5">
+            <div>
+              <h2 className="font-display text-sm sm:text-base font-bold text-slate-900">
+                المكملون للترشيح (حسب المعدل)
+              </h2>
+              <p className="text-xs text-slate-500">
+                يعرض هذا الجدول الأطباء الذين أكملوا اختيار رغباتهم مرتبين تنازلياً حسب المعدل التراكمي.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                data-testid="completed-doctors-counter"
+                className="font-mono-tabular rounded-lg border border-teal-200 bg-teal-50 px-3 py-1.5 text-xs font-bold text-teal-900"
+              >
+                أكمل الترشيح: {totalCompletedCount} / {doctors.length}
+              </span>
+              {query && (
+                <span className="font-mono-tabular text-xs font-medium text-slate-500">
+                  المطابقون للبحث: {completedDoctorsForTable.length}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {completedDoctorsForTable.length === 0 ? (
+            <div className="p-8 text-center text-xs sm:text-sm text-slate-500">
+              {totalCompletedCount === 0
+                ? 'لم يكمل أي طبيب تسجيل رغباته حتى الآن.'
+                : 'لا يوجد طبيب مكمل للترشيح يطابق معايير البحث الحالية.'}
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-right text-xs sm:text-sm">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                    <th className="px-3 py-2.5 font-semibold w-16">الترتيب</th>
+                    <th className="px-3 py-2.5 font-semibold">اسم الطبيب</th>
+                    <th className="px-3 py-2.5 font-semibold w-28">المعدل التراكمي</th>
+                    <th className="px-3 py-2.5 font-semibold">الاختصاص / النتيجة</th>
+                    <th className="px-3 py-2.5 font-semibold w-24">رقم الرغبة</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {completedDoctorsForTable.map((doc, idx) => {
+                    const alloc = allocation.byDoctorId[doc.id];
+                    return (
+                      <tr key={doc.id} className="hover:bg-slate-50">
+                        <td className="px-3 py-2.5 font-mono-tabular font-semibold text-slate-600">
+                          {idx + 1}
+                        </td>
+                        <td className="px-3 py-2.5 font-medium text-slate-900">
+                          {doc.fullName}
+                        </td>
+                        <td className="px-3 py-2.5 font-mono-tabular font-semibold text-slate-900">
+                          {Number(doc.gpa.toFixed(5))}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          {alloc?.status === 'accepted' ? (
+                            <span className="font-semibold text-teal-800">
+                              {alloc.specialtyName}
+                            </span>
+                          ) : alloc?.status === 'tie_pending' ? (
+                            <span className="font-semibold text-amber-700">
+                              معلق لكسر التعادل اليدوي
+                            </span>
+                          ) : (
+                            <span className="text-slate-600">قائمة انتظار / لم يُرشّح</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 font-mono-tabular text-slate-600">
+                          {alloc?.matchedChoiceRank ? `#${alloc.matchedChoiceRank}` : '—'}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </section>
       )}
 

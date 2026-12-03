@@ -81,6 +81,7 @@ export interface AuditLogEntry {
     | 'SUBMISSION_TOGGLED'
     | 'FINALIZED_TOGGLED'
     | 'PASSWORDS_GENERATED'
+    | 'ADMIN_PASSWORD_CHANGED'
     | 'DOCTOR_SAVED'
     | 'DATA_IMPORTED'
     | 'DATA_EXPORTED'

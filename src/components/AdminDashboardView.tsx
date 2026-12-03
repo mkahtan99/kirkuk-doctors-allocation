@@ -45,11 +45,13 @@ import { DoctorEditModal } from './DoctorEditModal';
 import { JsonPasteModal } from './JsonPasteModal';
 import { TestSuitePanel } from './TestSuitePanel';
 import { SeedCloudResult } from '../services/firestoreService';
+import { validateAdminPasswordChange } from '../utils/adminAuth';
 
 interface AdminDashboardViewProps {
   state: SystemState;
   allocation: AllocationResult;
   isAdminAuthenticated: boolean;
+  onVerifyAdminLogin: (enteredPassword: string) => Promise<boolean>;
   onAuthenticateAdmin: () => void;
   onLogoutAdmin: () => void;
   onToggleSubmission: () => void;
@@ -67,6 +69,10 @@ interface AdminDashboardViewProps {
   onResetToDefaults: () => void;
   onOpenPrint: () => void;
   onSeedCloudDatabase: () => Promise<SeedCloudResult>;
+  onChangeAdminPassword: (
+    currentPassword: string,
+    newPassword: string
+  ) => Promise<{ ok: boolean; error?: string }>;
 }
 
 type AdminTab = 'control' | 'doctors' | 'specialties' | 'reports' | 'testsuite';
@@ -75,6 +81,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   state,
   allocation,
   isAdminAuthenticated,
+  onVerifyAdminLogin,
   onAuthenticateAdmin,
   onLogoutAdmin,
   onToggleSubmission,
@@ -92,11 +99,24 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   onResetToDefaults,
   onOpenPrint,
   onSeedCloudDatabase,
+  onChangeAdminPassword,
 }) => {
   const [adminPassInput, setAdminPassInput] = useState('');
   const [loginError, setLoginError] = useState<string | null>(null);
+  const [isVerifyingLogin, setIsVerifyingLogin] = useState(false);
   const [activeTab, setActiveTab] = useState<AdminTab>('control');
   const [isSeedingCloud, setIsSeedingCloud] = useState(false);
+
+  // Change Admin Password card state
+  const [currentAdminPwd, setCurrentAdminPwd] = useState('');
+  const [newAdminPwd, setNewAdminPwd] = useState('');
+  const [confirmAdminPwd, setConfirmAdminPwd] = useState('');
+  const [showChangePwds, setShowChangePwds] = useState(false);
+  const [isSavingAdminPwd, setIsSavingAdminPwd] = useState(false);
+  const [pwdChangeNotice, setPwdChangeNotice] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   // Tie breaker local ordering state keyed by conflictId
   const [tieOrders, setTieOrders] = useState<Record<string, string[]>>({});
@@ -133,14 +153,66 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     [state.specialties]
   );
 
-  const handleAdminLogin = (e: React.FormEvent) => {
+  const handleAdminLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError(null);
-    if (adminPassInput.trim() === state.settings.adminPassword) {
-      onAuthenticateAdmin();
-      setAdminPassInput('');
-    } else {
-      setLoginError('كلمة مرور الإدارة غير صحيحة.');
+    const entered = adminPassInput.trim();
+    if (!entered) {
+      setLoginError('يرجى إدخال كلمة مرور الإدارة.');
+      return;
+    }
+    setIsVerifyingLogin(true);
+    try {
+      const valid = await onVerifyAdminLogin(entered);
+      if (valid) {
+        onAuthenticateAdmin();
+        setAdminPassInput('');
+      } else {
+        setLoginError('كلمة مرور الإدارة غير صحيحة.');
+      }
+    } catch {
+      setLoginError('تعذر التحقق من كلمة مرور الإدارة. حاول مرة أخرى.');
+    } finally {
+      setIsVerifyingLogin(false);
+    }
+  };
+
+  const handlePasswordChangeSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwdChangeNotice(null);
+
+    const check = validateAdminPasswordChange({
+      currentPassword: currentAdminPwd,
+      newPassword: newAdminPwd,
+      confirmPassword: confirmAdminPwd,
+    });
+    if (!check.valid) {
+      setPwdChangeNotice({
+        type: 'error',
+        text: check.error ?? 'يرجى التحقق من الحقول المدخلة.',
+      });
+      return;
+    }
+
+    setIsSavingAdminPwd(true);
+    try {
+      const result = await onChangeAdminPassword(currentAdminPwd, newAdminPwd);
+      if (result.ok) {
+        setCurrentAdminPwd('');
+        setNewAdminPwd('');
+        setConfirmAdminPwd('');
+        setPwdChangeNotice({
+          type: 'success',
+          text: 'تم تغيير كلمة مرور لوحة الإدارة وحفظها في قاعدة بيانات Firestore بنجاح.',
+        });
+      } else {
+        setPwdChangeNotice({
+          type: 'error',
+          text: result.error ?? 'تعذر تغيير كلمة المرور.',
+        });
+      }
+    } finally {
+      setIsSavingAdminPwd(false);
     }
   };
 
@@ -173,6 +245,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 value={adminPassInput}
                 onChange={(e) => setAdminPassInput(e.target.value)}
                 placeholder="••••••••"
+                autoComplete="current-password"
                 className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none"
               />
             </div>
@@ -189,9 +262,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
             <button
               type="submit"
-              className="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800"
+              disabled={isVerifyingLogin}
+              className="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
             >
-              دخول لوحة الإدارة
+              {isVerifyingLogin ? 'جارٍ التحقق...' : 'دخول لوحة الإدارة'}
             </button>
           </form>
         </div>
@@ -474,6 +548,124 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               </button>
             </div>
           </div>
+
+          {/* Change Admin Password Card */}
+          <section className="rounded-xl border border-slate-200 bg-white p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <KeyRound className="h-5 w-5 text-teal-700" />
+                <div>
+                  <h2 className="font-display text-base font-bold text-slate-900">
+                    تغيير كلمة مرور الإدارة
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    يتم حفظ كلمة المرور الجديدة مباشرة في قاعدة بيانات Cloud Firestore مع توثيق
+                    العملية في سجل العمليات دون إظهار نص كلمة المرور.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowChangePwds((p) => !p)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                {showChangePwds ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                <span>{showChangePwds ? 'إخفاء الحقول' : 'إظهار الحقول'}</span>
+              </button>
+            </div>
+
+            <form onSubmit={handlePasswordChangeSubmit} className="mt-4 space-y-4">
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                <div>
+                  <label
+                    htmlFor="admin-current-password"
+                    className="block text-xs font-semibold text-slate-700 mb-1.5"
+                  >
+                    كلمة المرور الحالية
+                  </label>
+                  <input
+                    id="admin-current-password"
+                    type={showChangePwds ? 'text' : 'password'}
+                    dir="ltr"
+                    value={currentAdminPwd}
+                    onChange={(e) => setCurrentAdminPwd(e.target.value)}
+                    placeholder="••••••••"
+                    autoComplete="current-password"
+                    className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="admin-new-password"
+                    className="block text-xs font-semibold text-slate-700 mb-1.5"
+                  >
+                    كلمة المرور الجديدة (6 أحرف/أرقام فأكثر)
+                  </label>
+                  <input
+                    id="admin-new-password"
+                    type={showChangePwds ? 'text' : 'password'}
+                    dir="ltr"
+                    value={newAdminPwd}
+                    onChange={(e) => setNewAdminPwd(e.target.value)}
+                    placeholder="••••••••"
+                    autoComplete="new-password"
+                    className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="admin-confirm-password"
+                    className="block text-xs font-semibold text-slate-700 mb-1.5"
+                  >
+                    تأكيد كلمة المرور الجديدة
+                  </label>
+                  <input
+                    id="admin-confirm-password"
+                    type={showChangePwds ? 'text' : 'password'}
+                    dir="ltr"
+                    value={confirmAdminPwd}
+                    onChange={(e) => setConfirmAdminPwd(e.target.value)}
+                    placeholder="••••••••"
+                    autoComplete="new-password"
+                    className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {pwdChangeNotice && (
+                <div
+                  role={pwdChangeNotice.type === 'error' ? 'alert' : 'status'}
+                  className={`flex items-center gap-2 rounded-lg border p-3 text-xs font-medium ${
+                    pwdChangeNotice.type === 'success'
+                      ? 'border-emerald-300 bg-emerald-50 text-emerald-950'
+                      : 'border-red-200 bg-red-50 text-red-800'
+                  }`}
+                >
+                  {pwdChangeNotice.type === 'success' ? (
+                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
+                  ) : (
+                    <AlertTriangle className="h-4 w-4 shrink-0" />
+                  )}
+                  <span>{pwdChangeNotice.text}</span>
+                </div>
+              )}
+
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={isSavingAdminPwd}
+                  className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-5 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:opacity-50"
+                >
+                  <KeyRound className="h-4 w-4" />
+                  <span>
+                    {isSavingAdminPwd ? 'جارٍ حفظ كلمة المرور...' : 'حفظ كلمة المرور الجديدة'}
+                  </span>
+                </button>
+              </div>
+            </form>
+          </section>
 
           {/* Tie-Breaker Tool */}
           <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
