@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { TopNav, AppSection } from './components/TopNav';
 import { PublicResultsView } from './components/PublicResultsView';
 import { DoctorPortalView } from './components/DoctorPortalView';
@@ -6,6 +6,20 @@ import { AdminDashboardView } from './components/AdminDashboardView';
 import { PrintableReportModal } from './components/PrintableReportModal';
 import { createInitialSystemState } from './data/seedData';
 import { runGlobalAllocation } from './engine/allocator';
+import { testFirestoreConnection } from './firebase';
+import {
+  batchUpdateDoctorsInCloud,
+  deleteDoctorInCloud,
+  replaceAllDoctorsInCloud,
+  replaceFullStateInCloud,
+  saveDoctorInCloud,
+  saveDoctorPreferencesInCloud,
+  SeedCloudResult,
+  seedInitialDataToFirestore,
+  subscribeToFirestoreState,
+  updateSpecialtyInCloud,
+  updateSystemConfigInCloud,
+} from './services/firestoreService';
 import {
   AuditActorRole,
   AuditLogEntry,
@@ -36,15 +50,123 @@ export default function App() {
   const [state, setState] = useState<SystemState>(() =>
     localPersistenceAdapter.loadState()
   );
+  const stateRef = useRef<SystemState>(state);
+  stateRef.current = state;
+
+  const [cloudStatus, setCloudStatus] = useState<'connected' | 'disconnected'>(
+    'disconnected'
+  );
+  const [cloudStatusDetail, setCloudStatusDetail] = useState<string>(
+    'جارٍ الاتصال بقاعدة بيانات Cloud Firestore...'
+  );
+
   const [activeSection, setActiveSection] = useState<AppSection>('public');
   const [loggedInDoctorId, setLoggedInDoctorId] = useState<string | null>(null);
   const [isAdminAuthenticated, setIsAdminAuthenticated] = useState<boolean>(false);
   const [isPrintOpen, setIsPrintOpen] = useState<boolean>(false);
 
-  // Persist to LocalStorage whenever state changes
+  // Persist locally as offline/fast-boot cache whenever state changes
   useEffect(() => {
     localPersistenceAdapter.saveState(state);
   }, [state]);
+
+  // Connect to Firebase Cloud Firestore: real-time onSnapshot + smart Auto-Seed
+  useEffect(() => {
+    let isMounted = true;
+
+    const markConnected = () => {
+      if (!isMounted) return;
+      setCloudStatus('connected');
+      setCloudStatusDetail('متصل لحظياً بقاعدة بيانات Cloud Firestore');
+    };
+
+    const markDisconnected = (msg?: string) => {
+      if (!isMounted) return;
+      setCloudStatus('disconnected');
+      setCloudStatusDetail(
+        msg || 'تعذر الاتصال بالسحابة — يعمل النظام بالوضع المحلي'
+      );
+    };
+
+    const verifyAndAutoSeed = async () => {
+      const check = await testFirestoreConnection();
+      if (!isMounted) return;
+      if (!check.connected) {
+        markDisconnected(check.errorMessage);
+        return;
+      }
+      markConnected();
+      try {
+        await seedInitialDataToFirestore({
+          onlyIfCompletelyEmpty: true,
+          actorName: 'النظام الإلكتروني',
+        });
+      } catch (err) {
+        markDisconnected(
+          err instanceof Error ? err.message : 'تعذر التهيئة التلقائية في Firestore'
+        );
+      }
+    };
+
+    void verifyAndAutoSeed();
+
+    const unsubscribe = subscribeToFirestoreState({
+      onDoctorsSnapshot: (doctors) => {
+        if (!isMounted) return;
+        setState((prev) => ({ ...prev, doctors }));
+      },
+      onSpecialtiesSnapshot: (specialties) => {
+        if (!isMounted) return;
+        setState((prev) => ({ ...prev, specialties }));
+      },
+      onSystemConfigSnapshot: (settings, tieResolutions) => {
+        if (!isMounted) return;
+        setState((prev) => ({ ...prev, settings, tieResolutions }));
+      },
+      onAuditLogsSnapshot: (auditLogs) => {
+        if (!isMounted) return;
+        setState((prev) => ({ ...prev, auditLogs }));
+      },
+      onConnectionStatus: (connected, errorMessage) => {
+        if (connected) {
+          markConnected();
+        } else {
+          markDisconnected(errorMessage);
+        }
+      },
+    });
+
+    const handleOnline = () => {
+      void verifyAndAutoSeed();
+    };
+    const handleOffline = () => {
+      markDisconnected('لا يوجد اتصال بالإنترنت');
+    };
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+
+    return () => {
+      isMounted = false;
+      unsubscribe();
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+
+  const syncWithCloud = (promise: Promise<unknown>) => {
+    void promise
+      .then(() => {
+        setCloudStatus('connected');
+        setCloudStatusDetail('متصل لحظياً بقاعدة بيانات Cloud Firestore');
+      })
+      .catch((err) => {
+        setCloudStatus('disconnected');
+        setCloudStatusDetail(
+          err instanceof Error ? err.message : 'تعذر المزامنة مع Firestore'
+        );
+      });
+  };
 
   // Global Recalculation runs automatically & instantaneously on every change
   const allocation = useMemo(
@@ -58,304 +180,329 @@ export default function App() {
   );
 
   const handleSaveDoctorPreferences = (doctorId: string, preferences: string[]) => {
-    setState((prev) => {
-      const targetDoc = prev.doctors.find((d) => d.id === doctorId);
-      if (!targetDoc) return prev;
-      const specNames = new Map(prev.specialties.map((s) => [s.id, s.name]));
-      const topChoices = preferences
-        .slice(0, 3)
-        .map((id) => specNames.get(id) ?? id)
-        .join('، ');
-      return {
-        ...prev,
-        doctors: prev.doctors.map((d) =>
-          d.id === doctorId ? { ...d, preferences: [...preferences] } : d
-        ),
-        auditLogs: [
-          makeLog(
-            'doctor',
-            targetDoc.fullName,
-            'PREFERENCES_UPDATED',
-            `قام الطبيب بتحديث قائمة رغباته (${preferences.length} رغبة — الأوائل: ${topChoices || 'فارغة'}).`
-          ),
-          ...prev.auditLogs,
-        ],
-      };
-    });
+    const prev = stateRef.current;
+    const targetDoc = prev.doctors.find((d) => d.id === doctorId);
+    if (!targetDoc) return;
+    const specNames = new Map(prev.specialties.map((s) => [s.id, s.name]));
+    const topChoices = preferences
+      .slice(0, 3)
+      .map((id) => specNames.get(id) ?? id)
+      .join('، ');
+    const log = makeLog(
+      'doctor',
+      targetDoc.fullName,
+      'PREFERENCES_UPDATED',
+      `قام الطبيب بتحديث قائمة رغباته (${preferences.length} رغبة — الأوائل: ${topChoices || 'فارغة'}).`
+    );
+
+    const updatedDoc: Doctor = { ...targetDoc, preferences: [...preferences] };
+
+    setState((curr) => ({
+      ...curr,
+      doctors: curr.doctors.map((d) => (d.id === doctorId ? updatedDoc : d)),
+      auditLogs: [log, ...curr.auditLogs],
+    }));
+
+    syncWithCloud(saveDoctorPreferencesInCloud(updatedDoc, log));
   };
 
   const handleToggleSubmission = () => {
-    setState((prev) => {
-      const nextOpen = !prev.settings.submissionOpen;
-      return {
-        ...prev,
-        settings: { ...prev.settings, submissionOpen: nextOpen },
-        auditLogs: [
-          makeLog(
-            'admin',
-            'المشرف العام',
-            'SUBMISSION_TOGGLED',
-            nextOpen
-              ? 'فتح نافذة تعديل الرغبات للأطباء.'
-              : 'إغلاق نافذة تعديل الرغبات للأطباء.'
-          ),
-          ...prev.auditLogs,
-        ],
-      };
-    });
+    const prev = stateRef.current;
+    const nextOpen = !prev.settings.submissionOpen;
+    const nextSettings = { ...prev.settings, submissionOpen: nextOpen };
+    const log = makeLog(
+      'admin',
+      'المشرف العام',
+      'SUBMISSION_TOGGLED',
+      nextOpen
+        ? 'فتح نافذة تعديل الرغبات للأطباء.'
+        : 'إغلاق نافذة تعديل الرغبات للأطباء.'
+    );
+
+    setState((curr) => ({
+      ...curr,
+      settings: nextSettings,
+      auditLogs: [log, ...curr.auditLogs],
+    }));
+
+    syncWithCloud(updateSystemConfigInCloud(nextSettings, prev.tieResolutions, log));
   };
 
   const handleToggleFinalized = () => {
-    setState((prev) => {
-      const nextFinalized = !prev.settings.isFinalized;
-      return {
-        ...prev,
-        settings: {
-          ...prev.settings,
-          isFinalized: nextFinalized,
-          submissionOpen: nextFinalized ? false : prev.settings.submissionOpen,
-          finalizedAt: nextFinalized ? new Date().toISOString() : null,
-        },
-        auditLogs: [
-          makeLog(
-            'admin',
-            'المشرف العام',
-            'FINALIZED_TOGGLED',
-            nextFinalized
-              ? 'الاعتماد النهائي لنتائج التوزيع الإلكتروني وإيقاف التعديلات.'
-              : 'إلغاء الاعتماد النهائي وإعادة النتائج إلى وضع المسودة الحية.'
-          ),
-          ...prev.auditLogs,
-        ],
-      };
-    });
+    const prev = stateRef.current;
+    const nextFinalized = !prev.settings.isFinalized;
+    const nextSettings = {
+      ...prev.settings,
+      isFinalized: nextFinalized,
+      submissionOpen: nextFinalized ? false : prev.settings.submissionOpen,
+      finalizedAt: nextFinalized ? new Date().toISOString() : null,
+    };
+    const log = makeLog(
+      'admin',
+      'المشرف العام',
+      'FINALIZED_TOGGLED',
+      nextFinalized
+        ? 'الاعتماد النهائي لنتائج التوزيع الإلكتروني وإيقاف التعديلات.'
+        : 'إلغاء الاعتماد النهائي وإعادة النتائج إلى وضع المسودة الحية.'
+    );
+
+    setState((curr) => ({
+      ...curr,
+      settings: nextSettings,
+      auditLogs: [log, ...curr.auditLogs],
+    }));
+
+    syncWithCloud(updateSystemConfigInCloud(nextSettings, prev.tieResolutions, log));
   };
 
   const handleToggleShowTags = () => {
-    setState((prev) => {
-      const nextShow = !prev.settings.showTagsPublicly;
-      return {
-        ...prev,
-        settings: { ...prev.settings, showTagsPublicly: nextShow },
-        auditLogs: [
-          makeLog(
-            'admin',
-            'المشرف العام',
-            'TAGS_UPDATED',
-            nextShow
-              ? 'إظهار وسوم الاختصاصات في الواجهة العامة.'
-              : 'إخفاء وسوم الاختصاصات في الواجهة العامة.'
-          ),
-          ...prev.auditLogs,
-        ],
-      };
-    });
+    const prev = stateRef.current;
+    const nextShow = !prev.settings.showTagsPublicly;
+    const nextSettings = { ...prev.settings, showTagsPublicly: nextShow };
+    const log = makeLog(
+      'admin',
+      'المشرف العام',
+      'TAGS_UPDATED',
+      nextShow
+        ? 'إظهار وسوم الاختصاصات في الواجهة العامة.'
+        : 'إخفاء وسوم الاختصاصات في الواجهة العامة.'
+    );
+
+    setState((curr) => ({
+      ...curr,
+      settings: nextSettings,
+      auditLogs: [log, ...curr.auditLogs],
+    }));
+
+    syncWithCloud(updateSystemConfigInCloud(nextSettings, prev.tieResolutions, log));
   };
 
   const handleResolveTie = (conflictId: string, orderedDoctorIds: string[]) => {
-    setState((prev) => {
-      const [gpaKey, specId] = conflictId.split('__');
-      const specName =
-        prev.specialties.find((s) => s.id === specId)?.name ?? specId;
-      const winnerDoc = prev.doctors.find((d) => d.id === orderedDoctorIds[0]);
-      return {
-        ...prev,
-        tieResolutions: {
-          ...prev.tieResolutions,
-          [conflictId]: orderedDoctorIds,
-        },
-        auditLogs: [
-          makeLog(
-            'admin',
-            'المشرف العام',
-            'TIE_RESOLVED',
-            `حسم التعادل اليدوي لاختصاص ${specName} (معدل ${gpaKey}) بمنح الأولوية لـ ${winnerDoc?.fullName ?? orderedDoctorIds[0]}.`
-          ),
-          ...prev.auditLogs,
-        ],
-      };
-    });
+    const prev = stateRef.current;
+    const [gpaKey, specId] = conflictId.split('__');
+    const specName = prev.specialties.find((s) => s.id === specId)?.name ?? specId;
+    const winnerDoc = prev.doctors.find((d) => d.id === orderedDoctorIds[0]);
+    const nextTieResolutions = {
+      ...prev.tieResolutions,
+      [conflictId]: orderedDoctorIds,
+    };
+    const log = makeLog(
+      'admin',
+      'المشرف العام',
+      'TIE_RESOLVED',
+      `حسم التعادل اليدوي لاختصاص ${specName} (معدل ${gpaKey}) بمنح الأولوية لـ ${winnerDoc?.fullName ?? orderedDoctorIds[0]}.`
+    );
+
+    setState((curr) => ({
+      ...curr,
+      tieResolutions: nextTieResolutions,
+      auditLogs: [log, ...curr.auditLogs],
+    }));
+
+    syncWithCloud(updateSystemConfigInCloud(prev.settings, nextTieResolutions, log));
   };
 
   const handleResetTieResolution = (conflictId: string) => {
-    setState((prev) => {
-      const next = { ...prev.tieResolutions };
-      delete next[conflictId];
-      return {
-        ...prev,
-        tieResolutions: next,
-        auditLogs: [
-          makeLog(
-            'admin',
-            'المشرف العام',
-            'TIE_RESET',
-            `إلغاء قرار كسر التعادل اليدوي (${conflictId}).`
-          ),
-          ...prev.auditLogs,
-        ],
-      };
-    });
+    const prev = stateRef.current;
+    const nextTieResolutions = { ...prev.tieResolutions };
+    delete nextTieResolutions[conflictId];
+    const log = makeLog(
+      'admin',
+      'المشرف العام',
+      'TIE_RESET',
+      `إلغاء قرار كسر التعادل اليدوي (${conflictId}).`
+    );
+
+    setState((curr) => ({
+      ...curr,
+      tieResolutions: nextTieResolutions,
+      auditLogs: [log, ...curr.auditLogs],
+    }));
+
+    syncWithCloud(updateSystemConfigInCloud(prev.settings, nextTieResolutions, log));
   };
 
   const handleUpdateSpecialtySeats = (specId: string, seats: number) => {
-    setState((prev) => {
-      const target = prev.specialties.find((s) => s.id === specId);
-      if (!target || target.seats === seats) return prev;
-      return {
-        ...prev,
-        specialties: prev.specialties.map((s) =>
-          s.id === specId ? { ...s, seats } : s
-        ),
-        auditLogs: [
-          makeLog(
-            'admin',
-            'المشرف العام',
-            'SEATS_UPDATED',
-            `تعديل مقاعد اختصاص ${target.name} من ${target.seats} إلى ${seats}.`
-          ),
-          ...prev.auditLogs,
-        ],
-      };
-    });
+    const prev = stateRef.current;
+    const target = prev.specialties.find((s) => s.id === specId);
+    if (!target || target.seats === seats) return;
+    const updatedSpec = { ...target, seats };
+    const log = makeLog(
+      'admin',
+      'المشرف العام',
+      'SEATS_UPDATED',
+      `تعديل مقاعد اختصاص ${target.name} من ${target.seats} إلى ${seats}.`
+    );
+
+    setState((curr) => ({
+      ...curr,
+      specialties: curr.specialties.map((s) => (s.id === specId ? updatedSpec : s)),
+      auditLogs: [log, ...curr.auditLogs],
+    }));
+
+    syncWithCloud(updateSpecialtyInCloud(updatedSpec, log));
   };
 
   const handleToggleSpecialtyTag = (specId: string, tag: SpecialtyTag) => {
-    setState((prev) => {
-      const target = prev.specialties.find((s) => s.id === specId);
-      if (!target) return prev;
-      const exists = target.tags.includes(tag);
-      const nextTags = exists
-        ? target.tags.filter((t) => t !== tag)
-        : [...target.tags, tag];
-      return {
-        ...prev,
-        specialties: prev.specialties.map((s) =>
-          s.id === specId ? { ...s, tags: nextTags } : s
-        ),
-        auditLogs: [
-          makeLog(
-            'admin',
-            'المشرف العام',
-            'TAGS_UPDATED',
-            `${exists ? 'إزالة' : 'إضافة'} وسم (${tag}) لاختصاص ${target.name}.`
-          ),
-          ...prev.auditLogs,
-        ],
-      };
-    });
+    const prev = stateRef.current;
+    const target = prev.specialties.find((s) => s.id === specId);
+    if (!target) return;
+    const exists = target.tags.includes(tag);
+    const nextTags = exists
+      ? target.tags.filter((t) => t !== tag)
+      : [...target.tags, tag];
+    const updatedSpec = { ...target, tags: nextTags };
+    const log = makeLog(
+      'admin',
+      'المشرف العام',
+      'TAGS_UPDATED',
+      `${exists ? 'إزالة' : 'إضافة'} وسم (${tag}) لاختصاص ${target.name}.`
+    );
+
+    setState((curr) => ({
+      ...curr,
+      specialties: curr.specialties.map((s) => (s.id === specId ? updatedSpec : s)),
+      auditLogs: [log, ...curr.auditLogs],
+    }));
+
+    syncWithCloud(updateSpecialtyInCloud(updatedSpec, log));
   };
 
   const handleGenerateAllPasswords = () => {
-    setState((prev) => ({
-      ...prev,
-      doctors: prev.doctors.map((d, idx) => ({
-        ...d,
-        password: generateUniquePassword(d.seq + idx + 7),
-      })),
-      auditLogs: [
-        makeLog(
-          'admin',
-          'المشرف العام',
-          'PASSWORDS_GENERATED',
-          `توليد كلمات مرور فردية جديدة لجميع الأطباء (${prev.doctors.length} طبيباً).`
-        ),
-        ...prev.auditLogs,
-      ],
+    const prev = stateRef.current;
+    const nextDoctors = prev.doctors.map((d, idx) => ({
+      ...d,
+      password: generateUniquePassword(d.seq + idx + 7),
     }));
+    const log = makeLog(
+      'admin',
+      'المشرف العام',
+      'PASSWORDS_GENERATED',
+      `توليد كلمات مرور فردية جديدة لجميع الأطباء (${prev.doctors.length} طبيباً).`
+    );
+
+    setState((curr) => ({
+      ...curr,
+      doctors: nextDoctors,
+      auditLogs: [log, ...curr.auditLogs],
+    }));
+
+    syncWithCloud(batchUpdateDoctorsInCloud(nextDoctors, log));
   };
 
   const handleSaveDoctor = (doctor: Doctor, isNew: boolean) => {
-    setState((prev) => {
-      const nextDoctors = isNew
-        ? [...prev.doctors, doctor]
-        : prev.doctors.map((d) => (d.id === doctor.id ? doctor : d));
-      return {
-        ...prev,
-        doctors: nextDoctors,
-        auditLogs: [
-          makeLog(
-            'admin',
-            'المشرف العام',
-            'DOCTOR_SAVED',
-            `${isNew ? 'إضافة طبيب جديد' : 'تعديل بيانات الطبيب'}: ${doctor.fullName} (المعدل ${Number(doctor.gpa.toFixed(5))}).`
-          ),
-          ...prev.auditLogs,
-        ],
-      };
-    });
+    const log = makeLog(
+      'admin',
+      'المشرف العام',
+      'DOCTOR_SAVED',
+      `${isNew ? 'إضافة طبيب جديد' : 'تعديل بيانات الطبيب'}: ${doctor.fullName} (المعدل ${Number(doctor.gpa.toFixed(5))}).`
+    );
+
+    setState((curr) => ({
+      ...curr,
+      doctors: isNew
+        ? [...curr.doctors, doctor]
+        : curr.doctors.map((d) => (d.id === doctor.id ? doctor : d)),
+      auditLogs: [log, ...curr.auditLogs],
+    }));
+
+    syncWithCloud(saveDoctorInCloud(doctor, log));
   };
 
   const handleDeleteDoctor = (doctorId: string) => {
-    setState((prev) => {
-      const target = prev.doctors.find((d) => d.id === doctorId);
-      return {
-        ...prev,
-        doctors: prev.doctors.filter((d) => d.id !== doctorId),
-        auditLogs: [
-          makeLog(
-            'admin',
-            'المشرف العام',
-            'DOCTOR_SAVED',
-            `حذف سجل الطبيب: ${target?.fullName ?? doctorId}.`
-          ),
-          ...prev.auditLogs,
-        ],
-      };
-    });
+    const prev = stateRef.current;
+    const target = prev.doctors.find((d) => d.id === doctorId);
+    const log = makeLog(
+      'admin',
+      'المشرف العام',
+      'DOCTOR_SAVED',
+      `حذف سجل الطبيب: ${target?.fullName ?? doctorId}.`
+    );
+
+    setState((curr) => ({
+      ...curr,
+      doctors: curr.doctors.filter((d) => d.id !== doctorId),
+      auditLogs: [log, ...curr.auditLogs],
+    }));
+
     if (loggedInDoctorId === doctorId) {
       setLoggedInDoctorId(null);
     }
+
+    syncWithCloud(deleteDoctorInCloud(doctorId, log));
   };
 
   const handleImportDoctorsList = (doctors: Doctor[], sourceLabel: string) => {
-    setState((prev) => ({
-      ...prev,
+    const prev = stateRef.current;
+    const log = makeLog(
+      'admin',
+      'المشرف العام',
+      'DATA_IMPORTED',
+      `استيراد ${doctors.length} طبيباً من ${sourceLabel} وإعادة تشغيل التوزيع العام.`
+    );
+
+    setState((curr) => ({
+      ...curr,
       doctors,
       tieResolutions: {},
-      auditLogs: [
-        makeLog(
-          'admin',
-          'المشرف العام',
-          'DATA_IMPORTED',
-          `استيراد ${doctors.length} طبيباً من ${sourceLabel} وإعادة تشغيل التوزيع العام.`
-        ),
-        ...prev.auditLogs,
-      ],
+      auditLogs: [log, ...curr.auditLogs],
     }));
     setLoggedInDoctorId(null);
+
+    syncWithCloud(replaceAllDoctorsInCloud(doctors, prev.settings, {}, log));
   };
 
   const handleRestoreFullState = (newState: SystemState) => {
+    const log = makeLog(
+      'admin',
+      'المشرف العام',
+      'DATA_IMPORTED',
+      `استعادة نسخة احتياطية كاملة (${newState.doctors.length} طبيباً، ${newState.specialties.length} اختصاصاً).`
+    );
+
     setState({
       ...newState,
-      auditLogs: [
-        makeLog(
-          'admin',
-          'المشرف العام',
-          'DATA_IMPORTED',
-          `استعادة نسخة احتياطية كاملة (${newState.doctors.length} طبيباً، ${newState.specialties.length} اختصاصاً).`
-        ),
-        ...newState.auditLogs,
-      ],
+      auditLogs: [log, ...newState.auditLogs],
     });
     setLoggedInDoctorId(null);
+
+    syncWithCloud(replaceFullStateInCloud(newState, log));
   };
 
   const handleResetToDefaults = () => {
     const fresh = createInitialSystemState();
+    const log = makeLog(
+      'admin',
+      'المشرف العام',
+      'SYSTEM_RESET',
+      'إعادة تعيين جميع بيانات النظام إلى الوضع الأساسي الافتراضي.'
+    );
+
     setState({
       ...fresh,
-      auditLogs: [
-        makeLog(
-          'admin',
-          'المشرف العام',
-          'SYSTEM_RESET',
-          'إعادة تعيين جميع بيانات النظام إلى الوضع الأساسي الافتراضي.'
-        ),
-        ...fresh.auditLogs,
-      ],
+      auditLogs: [log, ...fresh.auditLogs],
     });
     setLoggedInDoctorId(null);
+
+    syncWithCloud(replaceFullStateInCloud(fresh, log));
+  };
+
+  const handleSeedCloudDatabase = async (): Promise<SeedCloudResult> => {
+    try {
+      const result = await seedInitialDataToFirestore({
+        onlyIfCompletelyEmpty: false,
+        actorName: 'المشرف العام',
+      });
+      setCloudStatus('connected');
+      setCloudStatusDetail('متصل لحظياً بقاعدة بيانات Cloud Firestore');
+      return result;
+    } catch (err) {
+      setCloudStatus('disconnected');
+      setCloudStatusDetail(
+        err instanceof Error ? err.message : 'تعذر الرفع إلى Firestore'
+      );
+      throw err;
+    }
   };
 
   const handleNavigate = (section: AppSection) => {
@@ -370,6 +517,8 @@ export default function App() {
         onNavigate={handleNavigate}
         onOpenPrint={() => setIsPrintOpen(true)}
         pendingConflictsCount={allocation.conflicts.length}
+        cloudStatus={cloudStatus}
+        cloudStatusDetail={cloudStatusDetail}
       />
 
       <main className="no-print flex-1">
@@ -417,6 +566,7 @@ export default function App() {
             onRestoreFullState={handleRestoreFullState}
             onResetToDefaults={handleResetToDefaults}
             onOpenPrint={() => setIsPrintOpen(true)}
+            onSeedCloudDatabase={handleSeedCloudDatabase}
           />
         )}
       </main>

@@ -1,0 +1,552 @@
+import {
+  collection,
+  doc,
+  DocumentReference,
+  getDocFromServer,
+  getDocsFromServer,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  Unsubscribe,
+  writeBatch,
+} from 'firebase/firestore';
+import { db, logFirestoreError, OperationType } from '../firebase';
+import { createInitialSystemState } from '../data/seedData';
+import {
+  AuditLogEntry,
+  Doctor,
+  Specialty,
+  SystemSettings,
+  SystemState,
+} from '../types/allocation';
+
+const COL_DOCTORS = 'doctors';
+const COL_SPECIALTIES = 'specialties';
+const COL_SYSTEM = 'system';
+const DOC_SYSTEM_CONFIG = 'config';
+const COL_AUDIT_LOGS = 'auditLogs';
+
+type BatchOp =
+  | { type: 'set'; ref: DocumentReference; data: Record<string, unknown> }
+  | { type: 'update'; ref: DocumentReference; data: Record<string, unknown> }
+  | { type: 'delete'; ref: DocumentReference };
+
+async function commitBatchInChunks(ops: BatchOp[], chunkSize = 400): Promise<void> {
+  for (let i = 0; i < ops.length; i += chunkSize) {
+    const chunk = ops.slice(i, i + chunkSize);
+    const batch = writeBatch(db);
+    for (const op of chunk) {
+      if (op.type === 'set') {
+        batch.set(op.ref, op.data);
+      } else if (op.type === 'update') {
+        batch.update(op.ref, op.data);
+      } else {
+        batch.delete(op.ref);
+      }
+    }
+    await batch.commit();
+  }
+}
+
+function serializeDoctor(docData: Doctor): Record<string, unknown> {
+  return {
+    id: docData.id,
+    seq: docData.seq,
+    fullName: docData.fullName,
+    gpa: docData.gpa,
+    gender: docData.gender,
+    residence: docData.residence,
+    workplace: docData.workplace,
+    notes: docData.notes,
+    username: docData.username,
+    password: docData.password,
+    preferences: [...docData.preferences],
+  };
+}
+
+function serializeSpecialty(spec: Specialty): Record<string, unknown> {
+  return {
+    id: spec.id,
+    order: spec.order,
+    name: spec.name,
+    seats: spec.seats,
+    tags: [...spec.tags],
+  };
+}
+
+function serializeSystemConfig(
+  settings: SystemSettings,
+  tieResolutions: Record<string, string[]>
+): Record<string, unknown> {
+  return {
+    settings: { ...settings },
+    tieResolutions: { ...tieResolutions },
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function serializeAuditLog(log: AuditLogEntry): Record<string, unknown> {
+  return {
+    id: log.id,
+    timestamp: log.timestamp,
+    actorRole: log.actorRole,
+    actorName: log.actorName,
+    actionType: log.actionType,
+    summary: log.summary,
+  };
+}
+
+export interface SeedCloudResult {
+  alreadyPopulated: boolean;
+  seededDoctors: number;
+  seededSpecialties: number;
+  totalDoctorsInCloud: number;
+  totalSpecialtiesInCloud: number;
+}
+
+/**
+ * Smart Seed / Upsert Missing:
+ * Uses deterministic document IDs (`doc_001`..`doc_142`, `spec_01`..`spec_32`, `system/config`)
+ * so re-running never creates duplicates and never overwrites already-saved doctor preferences.
+ */
+export async function seedInitialDataToFirestore(options?: {
+  onlyIfCompletelyEmpty?: boolean;
+  actorName?: string;
+}): Promise<SeedCloudResult> {
+  const onlyIfCompletelyEmpty = options?.onlyIfCompletelyEmpty ?? false;
+  const actorName = options?.actorName ?? 'المشرف العام';
+  const seed = createInitialSystemState();
+
+  try {
+    const [existingDocsSnap, existingSpecsSnap, existingConfigSnap] = await Promise.all([
+      getDocsFromServer(collection(db, COL_DOCTORS)),
+      getDocsFromServer(collection(db, COL_SPECIALTIES)),
+      getDocFromServer(doc(db, COL_SYSTEM, DOC_SYSTEM_CONFIG)),
+    ]);
+
+    const existingDocIds = new Set(existingDocsSnap.docs.map((d) => d.id));
+    const existingSpecIds = new Set(existingSpecsSnap.docs.map((s) => s.id));
+
+    if (onlyIfCompletelyEmpty && (existingDocIds.size > 0 || existingSpecIds.size > 0)) {
+      return {
+        alreadyPopulated: true,
+        seededDoctors: 0,
+        seededSpecialties: 0,
+        totalDoctorsInCloud: existingDocIds.size,
+        totalSpecialtiesInCloud: existingSpecIds.size,
+      };
+    }
+
+    const ops: BatchOp[] = [];
+    let seededDoctors = 0;
+    let seededSpecialties = 0;
+
+    for (const d of seed.doctors) {
+      if (!existingDocIds.has(d.id)) {
+        ops.push({
+          type: 'set',
+          ref: doc(db, COL_DOCTORS, d.id),
+          data: serializeDoctor(d),
+        });
+        seededDoctors++;
+      }
+    }
+
+    for (const s of seed.specialties) {
+      if (!existingSpecIds.has(s.id)) {
+        ops.push({
+          type: 'set',
+          ref: doc(db, COL_SPECIALTIES, s.id),
+          data: serializeSpecialty(s),
+        });
+        seededSpecialties++;
+      }
+    }
+
+    if (!existingConfigSnap.exists()) {
+      ops.push({
+        type: 'set',
+        ref: doc(db, COL_SYSTEM, DOC_SYSTEM_CONFIG),
+        data: serializeSystemConfig(seed.settings, seed.tieResolutions),
+      });
+    }
+
+    if (ops.length > 0) {
+      const seedLog: AuditLogEntry = {
+        id: `log_seed_${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        actorRole: onlyIfCompletelyEmpty ? 'system' : 'admin',
+        actorName,
+        actionType: 'SYSTEM_RESET',
+        summary: `تهيئة قاعدة البيانات السحابية (Firestore): رفع ${seededDoctors} طبيباً و${seededSpecialties} اختصاصاً دون تكرار.`,
+      };
+      ops.push({
+        type: 'set',
+        ref: doc(db, COL_AUDIT_LOGS, seedLog.id),
+        data: serializeAuditLog(seedLog),
+      });
+      await commitBatchInChunks(ops);
+    }
+
+    return {
+      alreadyPopulated: seededDoctors === 0 && seededSpecialties === 0,
+      seededDoctors,
+      seededSpecialties,
+      totalDoctorsInCloud: existingDocIds.size + seededDoctors,
+      totalSpecialtiesInCloud: existingSpecIds.size + seededSpecialties,
+    };
+  } catch (error) {
+    logFirestoreError(error, OperationType.WRITE, 'seedInitialDataToFirestore');
+    throw error;
+  }
+}
+
+export interface FirestoreSyncCallbacks {
+  onDoctorsSnapshot: (doctors: Doctor[]) => void;
+  onSpecialtiesSnapshot: (specialties: Specialty[]) => void;
+  onSystemConfigSnapshot: (
+    settings: SystemSettings,
+    tieResolutions: Record<string, string[]>
+  ) => void;
+  onAuditLogsSnapshot: (logs: AuditLogEntry[]) => void;
+  onConnectionStatus: (connected: boolean, errorMessage?: string) => void;
+}
+
+export function subscribeToFirestoreState(
+  callbacks: FirestoreSyncCallbacks
+): Unsubscribe {
+  const unsubDoctors = onSnapshot(
+    collection(db, COL_DOCTORS),
+    (snapshot) => {
+      if (!snapshot.metadata.fromCache) {
+        callbacks.onConnectionStatus(true);
+      }
+      if (snapshot.empty) return;
+      const doctors = snapshot.docs
+        .map((d) => d.data() as Doctor)
+        .sort((a, b) => a.seq - b.seq);
+      callbacks.onDoctorsSnapshot(doctors);
+    },
+    (error) => {
+      const info = logFirestoreError(error, OperationType.GET, COL_DOCTORS);
+      callbacks.onConnectionStatus(false, info.error);
+    }
+  );
+
+  const unsubSpecs = onSnapshot(
+    collection(db, COL_SPECIALTIES),
+    (snapshot) => {
+      if (!snapshot.metadata.fromCache) {
+        callbacks.onConnectionStatus(true);
+      }
+      if (snapshot.empty) return;
+      const specialties = snapshot.docs
+        .map((d) => d.data() as Specialty)
+        .sort((a, b) => a.order - b.order);
+      callbacks.onSpecialtiesSnapshot(specialties);
+    },
+    (error) => {
+      const info = logFirestoreError(error, OperationType.GET, COL_SPECIALTIES);
+      callbacks.onConnectionStatus(false, info.error);
+    }
+  );
+
+  const unsubSystem = onSnapshot(
+    doc(db, COL_SYSTEM, DOC_SYSTEM_CONFIG),
+    (snapshot) => {
+      if (!snapshot.metadata.fromCache) {
+        callbacks.onConnectionStatus(true);
+      }
+      if (!snapshot.exists()) return;
+      const data = snapshot.data() as {
+        settings?: SystemSettings;
+        tieResolutions?: Record<string, string[]>;
+      };
+      if (data.settings) {
+        callbacks.onSystemConfigSnapshot(
+          data.settings,
+          data.tieResolutions ?? {}
+        );
+      }
+    },
+    (error) => {
+      const info = logFirestoreError(
+        error,
+        OperationType.GET,
+        `${COL_SYSTEM}/${DOC_SYSTEM_CONFIG}`
+      );
+      callbacks.onConnectionStatus(false, info.error);
+    }
+  );
+
+  const logsQuery = query(
+    collection(db, COL_AUDIT_LOGS),
+    orderBy('timestamp', 'desc'),
+    limit(150)
+  );
+  const unsubLogs = onSnapshot(
+    logsQuery,
+    (snapshot) => {
+      if (!snapshot.metadata.fromCache) {
+        callbacks.onConnectionStatus(true);
+      }
+      if (snapshot.empty) return;
+      const logs = snapshot.docs.map((d) => d.data() as AuditLogEntry);
+      callbacks.onAuditLogsSnapshot(logs);
+    },
+    (error) => {
+      const info = logFirestoreError(error, OperationType.GET, COL_AUDIT_LOGS);
+      callbacks.onConnectionStatus(false, info.error);
+    }
+  );
+
+  return () => {
+    unsubDoctors();
+    unsubSpecs();
+    unsubSystem();
+    unsubLogs();
+  };
+}
+
+export async function saveDoctorPreferencesInCloud(
+  doctor: Doctor,
+  log: AuditLogEntry
+): Promise<void> {
+  try {
+    await commitBatchInChunks([
+      {
+        type: 'set',
+        ref: doc(db, COL_DOCTORS, doctor.id),
+        data: serializeDoctor(doctor),
+      },
+      {
+        type: 'set',
+        ref: doc(db, COL_AUDIT_LOGS, log.id),
+        data: serializeAuditLog(log),
+      },
+    ]);
+  } catch (error) {
+    logFirestoreError(error, OperationType.UPDATE, `${COL_DOCTORS}/${doctor.id}`);
+    throw error;
+  }
+}
+
+export async function updateSystemConfigInCloud(
+  settings: SystemSettings,
+  tieResolutions: Record<string, string[]>,
+  log: AuditLogEntry
+): Promise<void> {
+  try {
+    await commitBatchInChunks([
+      {
+        type: 'set',
+        ref: doc(db, COL_SYSTEM, DOC_SYSTEM_CONFIG),
+        data: serializeSystemConfig(settings, tieResolutions),
+      },
+      {
+        type: 'set',
+        ref: doc(db, COL_AUDIT_LOGS, log.id),
+        data: serializeAuditLog(log),
+      },
+    ]);
+  } catch (error) {
+    logFirestoreError(
+      error,
+      OperationType.UPDATE,
+      `${COL_SYSTEM}/${DOC_SYSTEM_CONFIG}`
+    );
+    throw error;
+  }
+}
+
+export async function updateSpecialtyInCloud(
+  specialty: Specialty,
+  log: AuditLogEntry
+): Promise<void> {
+  try {
+    await commitBatchInChunks([
+      {
+        type: 'set',
+        ref: doc(db, COL_SPECIALTIES, specialty.id),
+        data: serializeSpecialty(specialty),
+      },
+      {
+        type: 'set',
+        ref: doc(db, COL_AUDIT_LOGS, log.id),
+        data: serializeAuditLog(log),
+      },
+    ]);
+  } catch (error) {
+    logFirestoreError(
+      error,
+      OperationType.UPDATE,
+      `${COL_SPECIALTIES}/${specialty.id}`
+    );
+    throw error;
+  }
+}
+
+export async function saveDoctorInCloud(
+  doctor: Doctor,
+  log: AuditLogEntry
+): Promise<void> {
+  try {
+    await commitBatchInChunks([
+      {
+        type: 'set',
+        ref: doc(db, COL_DOCTORS, doctor.id),
+        data: serializeDoctor(doctor),
+      },
+      {
+        type: 'set',
+        ref: doc(db, COL_AUDIT_LOGS, log.id),
+        data: serializeAuditLog(log),
+      },
+    ]);
+  } catch (error) {
+    logFirestoreError(error, OperationType.WRITE, `${COL_DOCTORS}/${doctor.id}`);
+    throw error;
+  }
+}
+
+export async function deleteDoctorInCloud(
+  doctorId: string,
+  log: AuditLogEntry
+): Promise<void> {
+  try {
+    await commitBatchInChunks([
+      {
+        type: 'delete',
+        ref: doc(db, COL_DOCTORS, doctorId),
+      },
+      {
+        type: 'set',
+        ref: doc(db, COL_AUDIT_LOGS, log.id),
+        data: serializeAuditLog(log),
+      },
+    ]);
+  } catch (error) {
+    logFirestoreError(error, OperationType.DELETE, `${COL_DOCTORS}/${doctorId}`);
+    throw error;
+  }
+}
+
+export async function batchUpdateDoctorsInCloud(
+  doctors: Doctor[],
+  log: AuditLogEntry
+): Promise<void> {
+  try {
+    const ops: BatchOp[] = doctors.map((d) => ({
+      type: 'set',
+      ref: doc(db, COL_DOCTORS, d.id),
+      data: serializeDoctor(d),
+    }));
+    ops.push({
+      type: 'set',
+      ref: doc(db, COL_AUDIT_LOGS, log.id),
+      data: serializeAuditLog(log),
+    });
+    await commitBatchInChunks(ops);
+  } catch (error) {
+    logFirestoreError(error, OperationType.WRITE, COL_DOCTORS);
+    throw error;
+  }
+}
+
+export async function replaceAllDoctorsInCloud(
+  nextDoctors: Doctor[],
+  settings: SystemSettings,
+  nextTieResolutions: Record<string, string[]>,
+  log: AuditLogEntry
+): Promise<void> {
+  try {
+    const existingSnap = await getDocsFromServer(collection(db, COL_DOCTORS));
+    const nextIds = new Set(nextDoctors.map((d) => d.id));
+    const ops: BatchOp[] = [];
+
+    for (const oldDoc of existingSnap.docs) {
+      if (!nextIds.has(oldDoc.id)) {
+        ops.push({ type: 'delete', ref: oldDoc.ref });
+      }
+    }
+    for (const d of nextDoctors) {
+      ops.push({
+        type: 'set',
+        ref: doc(db, COL_DOCTORS, d.id),
+        data: serializeDoctor(d),
+      });
+    }
+    ops.push({
+      type: 'set',
+      ref: doc(db, COL_SYSTEM, DOC_SYSTEM_CONFIG),
+      data: serializeSystemConfig(settings, nextTieResolutions),
+    });
+    ops.push({
+      type: 'set',
+      ref: doc(db, COL_AUDIT_LOGS, log.id),
+      data: serializeAuditLog(log),
+    });
+
+    await commitBatchInChunks(ops);
+  } catch (error) {
+    logFirestoreError(error, OperationType.WRITE, COL_DOCTORS);
+    throw error;
+  }
+}
+
+export async function replaceFullStateInCloud(
+  nextState: SystemState,
+  log: AuditLogEntry
+): Promise<void> {
+  try {
+    const [existingDocsSnap, existingSpecsSnap] = await Promise.all([
+      getDocsFromServer(collection(db, COL_DOCTORS)),
+      getDocsFromServer(collection(db, COL_SPECIALTIES)),
+    ]);
+
+    const nextDocIds = new Set(nextState.doctors.map((d) => d.id));
+    const nextSpecIds = new Set(nextState.specialties.map((s) => s.id));
+    const ops: BatchOp[] = [];
+
+    for (const oldDoc of existingDocsSnap.docs) {
+      if (!nextDocIds.has(oldDoc.id)) {
+        ops.push({ type: 'delete', ref: oldDoc.ref });
+      }
+    }
+    for (const oldSpec of existingSpecsSnap.docs) {
+      if (!nextSpecIds.has(oldSpec.id)) {
+        ops.push({ type: 'delete', ref: oldSpec.ref });
+      }
+    }
+    for (const d of nextState.doctors) {
+      ops.push({
+        type: 'set',
+        ref: doc(db, COL_DOCTORS, d.id),
+        data: serializeDoctor(d),
+      });
+    }
+    for (const s of nextState.specialties) {
+      ops.push({
+        type: 'set',
+        ref: doc(db, COL_SPECIALTIES, s.id),
+        data: serializeSpecialty(s),
+      });
+    }
+    ops.push({
+      type: 'set',
+      ref: doc(db, COL_SYSTEM, DOC_SYSTEM_CONFIG),
+      data: serializeSystemConfig(nextState.settings, nextState.tieResolutions),
+    });
+    ops.push({
+      type: 'set',
+      ref: doc(db, COL_AUDIT_LOGS, log.id),
+      data: serializeAuditLog(log),
+    });
+
+    await commitBatchInChunks(ops);
+  } catch (error) {
+    logFirestoreError(error, OperationType.WRITE, 'replaceFullStateInCloud');
+    throw error;
+  }
+}

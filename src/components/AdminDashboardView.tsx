@@ -21,6 +21,7 @@ import {
   Trash2,
   LogOut,
   Upload,
+  CloudUpload,
 } from 'lucide-react';
 import {
   ALL_SPECIALTY_TAGS,
@@ -43,6 +44,7 @@ import {
 import { DoctorEditModal } from './DoctorEditModal';
 import { JsonPasteModal } from './JsonPasteModal';
 import { TestSuitePanel } from './TestSuitePanel';
+import { SeedCloudResult } from '../services/firestoreService';
 
 interface AdminDashboardViewProps {
   state: SystemState;
@@ -64,6 +66,7 @@ interface AdminDashboardViewProps {
   onRestoreFullState: (newState: SystemState) => void;
   onResetToDefaults: () => void;
   onOpenPrint: () => void;
+  onSeedCloudDatabase: () => Promise<SeedCloudResult>;
 }
 
 type AdminTab = 'control' | 'doctors' | 'specialties' | 'reports' | 'testsuite';
@@ -88,10 +91,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   onRestoreFullState,
   onResetToDefaults,
   onOpenPrint,
+  onSeedCloudDatabase,
 }) => {
   const [adminPassInput, setAdminPassInput] = useState('');
   const [loginError, setLoginError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<AdminTab>('control');
+  const [isSeedingCloud, setIsSeedingCloud] = useState(false);
 
   // Tie breaker local ordering state keyed by conflictId
   const [tieOrders, setTieOrders] = useState<Record<string, string[]>>({});
@@ -668,6 +673,39 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             </div>
 
             <div className="flex flex-wrap gap-3">
+              <button
+                type="button"
+                disabled={isSeedingCloud}
+                onClick={async () => {
+                  setIsSeedingCloud(true);
+                  try {
+                    const res = await onSeedCloudDatabase();
+                    setStatusNotice({
+                      type: 'success',
+                      text:
+                        res.seededDoctors === 0 && res.seededSpecialties === 0
+                          ? `قاعدة البيانات السحابية محدثة مسبقاً دون تكرار (${res.totalDoctorsInCloud} طبيباً و${res.totalSpecialtiesInCloud} اختصاصاً في Firestore).`
+                          : `تم رفع البيانات الأولية إلى Firestore بنجاح: ${res.seededDoctors} طبيباً و${res.seededSpecialties} اختصاصاً (الإجمالي السحابي: ${res.totalDoctorsInCloud} طبيباً و${res.totalSpecialtiesInCloud} اختصاصاً).`,
+                    });
+                  } catch (err) {
+                    setStatusNotice({
+                      type: 'error',
+                      text: `تعذر رفع البيانات الأولية إلى السحابة: ${err instanceof Error ? err.message : 'تحقق من الاتصال وصلاحيات Firestore'}.`,
+                    });
+                  } finally {
+                    setIsSeedingCloud(false);
+                  }
+                }}
+                className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                <CloudUpload className="h-4 w-4" />
+                <span>
+                  {isSeedingCloud
+                    ? 'جارٍ الرفع إلى السحابة...'
+                    : 'رفع البيانات الأولية (142 طبيباً و32 اختصاصاً) إلى السحابة'}
+                </span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => setIsJsonModalOpen(true)}
