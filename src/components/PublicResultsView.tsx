@@ -30,7 +30,7 @@ interface PublicResultsViewProps {
 }
 
 type SeatFilter = 'all' | 'available' | 'full' | 'zero';
-type ViewMode = 'specialties' | 'doctors' | 'completed';
+type ViewMode = 'completed' | 'specialties' | 'doctors';
 
 export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
   specialties,
@@ -42,7 +42,7 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [seatFilter, setSeatFilter] = useState<SeatFilter>('all');
   const [tagFilter, setTagFilter] = useState<SpecialtyTag | 'all'>('all');
-  const [viewMode, setViewMode] = useState<ViewMode>('specialties');
+  const [viewMode, setViewMode] = useState<ViewMode>('completed');
   const [collapsedSpecIds, setCollapsedSpecIds] = useState<Record<string, boolean>>({});
 
   const doctorMap = useMemo(() => new Map(doctors.map((d) => [d.id, d])), [doctors]);
@@ -263,6 +263,17 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
             <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1">
               <button
                 type="button"
+                onClick={() => setViewMode('completed')}
+                className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  viewMode === 'completed'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                المكملون للترشيح (حسب المعدل)
+              </button>
+              <button
+                type="button"
                 onClick={() => setViewMode('specialties')}
                 className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   viewMode === 'specialties'
@@ -282,17 +293,6 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
                 }`}
               >
                 جدول الأطباء الشامل
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('completed')}
-                className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  viewMode === 'completed'
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                المكملون للترشيح (حسب المعدل)
               </button>
             </div>
 
