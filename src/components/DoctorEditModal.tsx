@@ -96,6 +96,9 @@ export const DoctorEditModal: React.FC<DoctorEditModalProps> = ({
       preferences: doctor
         ? doctor.preferences
         : specialties.filter((s) => s.seats > 0).slice(0, 5).map((s) => s.id),
+      isActive: doctor ? doctor.isActive !== false : true,
+      deactivatedAt: doctor ? (doctor.deactivatedAt ?? null) : null,
+      deactivatedReason: doctor ? (doctor.deactivatedReason ?? '') : '',
     };
 
     onSave(saved, isNew);

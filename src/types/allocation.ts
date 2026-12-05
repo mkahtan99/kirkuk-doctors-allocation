@@ -30,6 +30,9 @@ export interface Doctor {
   username: string;
   password: string;
   preferences: string[]; // ordered array of specialty IDs
+  isActive?: boolean; // defaults to true when omitted for backward compatibility
+  deactivatedAt?: string | null;
+  deactivatedReason?: string;
 }
 
 export interface TieConflict {
@@ -85,6 +88,8 @@ export interface AuditLogEntry {
     | 'DOCTOR_PASSWORD_CHANGED'
     | 'ADMIN_USERS_UPDATED'
     | 'DOCTOR_SAVED'
+    | 'DOCTOR_DEACTIVATED'
+    | 'DOCTOR_REACTIVATED'
     | 'DATA_IMPORTED'
     | 'DATA_EXPORTED'
     | 'SYSTEM_RESET'

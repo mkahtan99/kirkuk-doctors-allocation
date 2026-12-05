@@ -7,6 +7,7 @@ import {
   SystemSettings,
 } from '../types/allocation';
 import { buildDynamicRankMap, sortDoctorsByGpaDesc } from '../utils/doctorRanking';
+import { getActiveDoctors } from '../utils/doctorStatus';
 
 interface PrintableReportModalProps {
   isOpen: boolean;
@@ -27,8 +28,9 @@ export const PrintableReportModal: React.FC<PrintableReportModalProps> = ({
 }) => {
   if (!isOpen) return null;
 
-  const docMap = new Map(doctors.map((d) => [d.id, d]));
-  const dynamicRankByDoctorId = buildDynamicRankMap(doctors);
+  const activeDoctors = getActiveDoctors(doctors);
+  const docMap = new Map(activeDoctors.map((d) => [d.id, d]));
+  const dynamicRankByDoctorId = buildDynamicRankMap(activeDoctors);
   const waitlistSorted = sortDoctorsByGpaDesc(
     allocation.waitlistDoctorIds
       .map((id) => docMap.get(id))
@@ -104,7 +106,7 @@ export const PrintableReportModal: React.FC<PrintableReportModalProps> = ({
               <p className="tabular-nums">
                 إجمالي المقاعد: <span className="font-mono-tabular font-semibold">{allocation.totalSeats}</span> | المشغولة:{' '}
                 <span className="font-mono-tabular font-semibold">{allocation.filledSeats}</span> | المتقدمين:{' '}
-                <span className="font-mono-tabular font-semibold">{doctors.length}</span>
+                <span className="font-mono-tabular font-semibold">{activeDoctors.length}</span>
               </p>
             </div>
           </div>

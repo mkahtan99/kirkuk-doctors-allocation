@@ -7,6 +7,7 @@ import {
   SystemState,
 } from '../types/allocation';
 import { buildDynamicRankMap, sortDoctorsByGpaDesc } from './doctorRanking';
+import { getActiveDoctors } from './doctorStatus';
 
 const PASS_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
@@ -173,6 +174,9 @@ export function parseDoctorsFromJsonInput(
     const rawId = pickField(row, ['id']);
     const id = rawId ? String(rawId).trim() : `doc_${String(seq).padStart(3, '0')}_${idx + 1}`;
 
+    const rawIsActive = row.isActive;
+    const isActive = rawIsActive === false ? false : true;
+
     doctors.push({
       id,
       seq,
@@ -185,6 +189,13 @@ export function parseDoctorsFromJsonInput(
       username,
       password,
       preferences,
+      isActive,
+      ...(typeof row.deactivatedAt === 'string'
+        ? { deactivatedAt: row.deactivatedAt }
+        : {}),
+      ...(typeof row.deactivatedReason === 'string' && row.deactivatedReason.trim()
+        ? { deactivatedReason: row.deactivatedReason.trim() }
+        : {}),
     });
   });
 
@@ -211,7 +222,7 @@ export async function parseDoctorsFromExcelFile(
 }
 
 export function buildCredentialsExcelRows(doctors: Doctor[]) {
-  const sorted = sortDoctorsByGpaDesc(doctors);
+  const sorted = sortDoctorsByGpaDesc(getActiveDoctors(doctors));
   return sorted.map((d, idx) => ({
     التسلسل: idx + 1,
     'الاسم الكامل': d.fullName,
@@ -250,11 +261,14 @@ export function buildResultsExcelSheets(
   doctors: Doctor[],
   allocation: AllocationResult
 ) {
-  const docMap = new Map(doctors.map((d) => [d.id, d]));
-  const rankMap = buildDynamicRankMap(doctors);
+  const activeDoctors = getActiveDoctors(doctors);
+  const docMap = new Map(activeDoctors.map((d) => [d.id, d]));
+  const rankMap = buildDynamicRankMap(activeDoctors);
 
   const summaryRows = specialties.map((s) => {
-    const acceptedIds = allocation.bySpecialtyId[s.id] || [];
+    const acceptedIds = (allocation.bySpecialtyId[s.id] || []).filter((id) =>
+      docMap.has(id)
+    );
     const remaining = allocation.remainingSeatsBySpecialty[s.id] ?? 0;
     const held = allocation.heldSeatsBySpecialty[s.id] ?? 0;
     return {
@@ -274,7 +288,7 @@ export function buildResultsExcelSheets(
     };
   });
 
-  const sortedDoctors = sortDoctorsByGpaDesc(doctors);
+  const sortedDoctors = sortDoctorsByGpaDesc(activeDoctors);
   const detailedRows = sortedDoctors.map((d, idx) => {
     const alloc = allocation.byDoctorId[d.id];
     const dynamicRank = rankMap.get(d.id) ?? idx + 1;

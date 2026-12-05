@@ -78,6 +78,9 @@ function serializeDoctor(docData: Doctor): Record<string, unknown> {
     username: docData.username,
     password: docData.password,
     preferences: [...docData.preferences],
+    isActive: docData.isActive !== false,
+    deactivatedAt: docData.deactivatedAt ?? null,
+    deactivatedReason: docData.deactivatedReason ?? '',
   };
 }
 
@@ -351,7 +354,15 @@ export function subscribeToFirestoreState(
       }
       if (snapshot.empty) return;
       const doctors = sortDoctorsByGpaDesc(
-        snapshot.docs.map((d) => d.data() as Doctor)
+        snapshot.docs.map((d) => {
+          const raw = d.data() as Doctor;
+          return {
+            ...raw,
+            isActive: raw.isActive !== false,
+            deactivatedAt: raw.deactivatedAt ?? null,
+            deactivatedReason: raw.deactivatedReason ?? '',
+          };
+        })
       );
       callbacks.onDoctorsSnapshot(doctors);
     },
@@ -775,6 +786,58 @@ export async function saveDoctorInCloud(
     ]);
   } catch (error) {
     logFirestoreError(error, OperationType.WRITE, `${COL_DOCTORS}/${doctor.id}`);
+    throw error;
+  }
+}
+
+export async function setDoctorActiveStatusInCloud(
+  doctor: Doctor,
+  nextIsActive: boolean,
+  reason: string,
+  log: AuditLogEntry
+): Promise<Doctor> {
+  const doctorRef = doc(db, COL_DOCTORS, doctor.id);
+  const cleanReason = nextIsActive ? '' : reason.trim();
+  const deactivatedAt = nextIsActive ? null : new Date().toISOString();
+  const updatedDoctor: Doctor = {
+    ...doctor,
+    isActive: nextIsActive,
+    deactivatedAt,
+    deactivatedReason: cleanReason,
+  };
+
+  try {
+    const snap = await getDocFromServer(doctorRef);
+    const ops: BatchOp[] = [
+      snap.exists()
+        ? {
+            type: 'update',
+            ref: doctorRef,
+            data: {
+              isActive: nextIsActive,
+              deactivatedAt,
+              deactivatedReason: cleanReason,
+            },
+          }
+        : {
+            type: 'set',
+            ref: doctorRef,
+            data: serializeDoctor(updatedDoctor),
+          },
+      {
+        type: 'set',
+        ref: doc(db, COL_AUDIT_LOGS, log.id),
+        data: serializeAuditLog(log),
+      },
+    ];
+    await commitBatchInChunks(ops);
+    return updatedDoctor;
+  } catch (error) {
+    logFirestoreError(
+      error,
+      OperationType.UPDATE,
+      `${COL_DOCTORS}/${doctor.id}:isActive`
+    );
     throw error;
   }
 }

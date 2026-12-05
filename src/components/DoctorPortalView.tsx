@@ -41,6 +41,11 @@ import {
   MIN_DOCTOR_PASSWORD_LENGTH,
   validateDoctorPasswordChange,
 } from '../utils/doctorPassword';
+import {
+  DOCTOR_DEACTIVATED_SESSION_NOTICE,
+  getActiveDoctors,
+  isDoctorActive,
+} from '../utils/doctorStatus';
 
 interface DoctorPortalViewProps {
   doctors: Doctor[];
@@ -48,6 +53,8 @@ interface DoctorPortalViewProps {
   allocation: AllocationResult;
   settings: SystemSettings;
   loggedInDoctorId: string | null;
+  doctorSessionNotice?: string | null;
+  onClearDoctorSessionNotice?: () => void;
   onLoginDoctor: (doctorId: string) => void;
   onLogoutDoctor: () => void;
   onSavePreferences: (
@@ -77,6 +84,8 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
   allocation,
   settings,
   loggedInDoctorId,
+  doctorSessionNotice,
+  onClearDoctorSessionNotice,
   onLoginDoctor,
   onLogoutDoctor,
   onSavePreferences,
@@ -91,24 +100,26 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
   const [loginError, setLoginError] = useState<string | null>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
+  const activeDoctors = useMemo(() => getActiveDoctors(doctors), [doctors]);
+
   const currentDoctor = useMemo(
-    () => doctors.find((d) => d.id === loggedInDoctorId) || null,
-    [doctors, loggedInDoctorId]
+    () => activeDoctors.find((d) => d.id === loggedInDoctorId) || null,
+    [activeDoctors, loggedInDoctorId]
   );
 
   const sortedDoctors = useMemo(
-    () => sortDoctorsByGpaDesc(doctors),
-    [doctors]
+    () => sortDoctorsByGpaDesc(activeDoctors),
+    [activeDoctors]
   );
 
   const dynamicRankByDoctorId = useMemo(
-    () => buildDynamicRankMap(doctors),
-    [doctors]
+    () => buildDynamicRankMap(activeDoctors),
+    [activeDoctors]
   );
 
   const selectedDoctor = useMemo(
-    () => doctors.find((d) => d.id === selectedDoctorId) || null,
-    [doctors, selectedDoctorId]
+    () => activeDoctors.find((d) => d.id === selectedDoctorId) || null,
+    [activeDoctors, selectedDoctorId]
   );
 
   const filteredDoctors = useMemo(() => {
@@ -241,8 +252,26 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
   const handleLoginSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError(null);
+    onClearDoctorSessionNotice?.();
+
+    // Explicit guard if an inactive doctor attempts to sign in by typing their name
+    const typedNorm = normalizeArabicSearch(doctorQuery);
+    if (!selectedDoctor && typedNorm) {
+      const matchedInactive = doctors.find(
+        (d) => !isDoctorActive(d) && normalizeArabicSearch(d.fullName) === typedNorm
+      );
+      if (matchedInactive) {
+        setLoginError(DOCTOR_DEACTIVATED_SESSION_NOTICE);
+        return;
+      }
+    }
+
     if (!selectedDoctor) {
       setLoginError('يرجى اختيار اسمك من قائمة الأطباء أولاً.');
+      return;
+    }
+    if (!isDoctorActive(selectedDoctor)) {
+      setLoginError(DOCTOR_DEACTIVATED_SESSION_NOTICE);
       return;
     }
     const pwd = passwordInput.trim();
@@ -429,6 +458,29 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
               لترتيب رغبات الاختصاصات.
             </p>
           </div>
+
+          {doctorSessionNotice && (
+            <div
+              role="alert"
+              data-testid="doctor-deactivated-notice"
+              className="mt-4 flex items-start justify-between gap-2 rounded-lg border border-red-300 bg-red-50 p-3.5 text-xs font-semibold text-red-900"
+            >
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-red-700 mt-0.5" />
+                <span>{doctorSessionNotice}</span>
+              </div>
+              {onClearDoctorSessionNotice && (
+                <button
+                  type="button"
+                  onClick={onClearDoctorSessionNotice}
+                  aria-label="إغلاق التنبيه"
+                  className="rounded p-0.5 text-red-700 hover:bg-red-100 shrink-0"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          )}
 
           <form onSubmit={handleLoginSubmit} className="mt-5 space-y-4">
             <div ref={dropdownRef} className="relative">

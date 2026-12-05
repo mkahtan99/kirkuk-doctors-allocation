@@ -24,6 +24,7 @@ import {
   getPendingDoctorsSorted,
 } from '../utils/allocationViews';
 import { buildDynamicRankMap, sortDoctorsByGpaDesc } from '../utils/doctorRanking';
+import { getActiveDoctors } from '../utils/doctorStatus';
 
 interface PublicResultsViewProps {
   specialties: Specialty[];
@@ -49,10 +50,15 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
   const [viewMode, setViewMode] = useState<ViewMode>('completed');
   const [collapsedSpecIds, setCollapsedSpecIds] = useState<Record<string, boolean>>({});
 
-  const doctorMap = useMemo(() => new Map(doctors.map((d) => [d.id, d])), [doctors]);
+  const activeDoctors = useMemo(() => getActiveDoctors(doctors), [doctors]);
+
+  const doctorMap = useMemo(
+    () => new Map(activeDoctors.map((d) => [d.id, d])),
+    [activeDoctors]
+  );
   const dynamicRankByDoctorId = useMemo(
-    () => buildDynamicRankMap(doctors),
-    [doctors]
+    () => buildDynamicRankMap(activeDoctors),
+    [activeDoctors]
   );
 
   const query = searchQuery.trim().toLowerCase();
@@ -88,7 +94,7 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
   }, [specialties, allocation, seatFilter, tagFilter, query, doctorMap, dynamicRankByDoctorId]);
 
   const sortedDoctorsForTable = useMemo(() => {
-    return sortDoctorsByGpaDesc(doctors).filter((doc) => {
+    return sortDoctorsByGpaDesc(activeDoctors).filter((doc) => {
       if (!query) return true;
       const alloc = allocation.byDoctorId[doc.id];
       const dynRank = dynamicRankByDoctorId.get(doc.id) ?? doc.seq;
@@ -99,16 +105,16 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
         (alloc?.specialtyName?.toLowerCase().includes(query) ?? false)
       );
     });
-  }, [doctors, allocation, query, dynamicRankByDoctorId]);
+  }, [activeDoctors, allocation, query, dynamicRankByDoctorId]);
 
   const { totalCompletedCount, filteredCompleted: completedDoctorsForTable } = useMemo(
-    () => getCompletedDoctorsSorted(doctors, allocation, searchQuery),
-    [doctors, allocation, searchQuery]
+    () => getCompletedDoctorsSorted(activeDoctors, allocation, searchQuery),
+    [activeDoctors, allocation, searchQuery]
   );
 
   const { totalPendingCount, filteredPending: pendingDoctorsForTable } = useMemo(
-    () => getPendingDoctorsSorted(doctors, searchQuery),
-    [doctors, searchQuery]
+    () => getPendingDoctorsSorted(activeDoctors, searchQuery),
+    [activeDoctors, searchQuery]
   );
 
   const filteredWaitlist = useMemo(() => {
@@ -171,7 +177,7 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
 
           <button
             type="button"
-            onClick={() => exportResultsExcel(specialties, doctors, allocation)}
+            onClick={() => exportResultsExcel(specialties, activeDoctors, allocation)}
             className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
           >
             <Download className="h-3.5 w-3.5" />
@@ -245,7 +251,7 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
           <p className="text-xs font-medium text-slate-500">الأطباء المتقدمون</p>
           <div className="mt-1.5 flex items-baseline gap-2">
             <span className="font-mono-tabular text-2xl font-bold text-slate-900">
-              {doctors.length}
+              {activeDoctors.length}
             </span>
             <span className="font-mono-tabular text-xs text-slate-500">
               احتياط: {allocation.waitlistDoctorIds.length}
@@ -643,7 +649,7 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
                 data-testid="pending-doctors-counter"
                 className="font-mono-tabular rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-900"
               >
-                غير المكملين للترشيح: {totalPendingCount} / {doctors.length}
+                غير المكملين للترشيح: {totalPendingCount} / {activeDoctors.length}
               </span>
               {query && (
                 <span className="font-mono-tabular text-xs font-medium text-slate-500">
@@ -656,7 +662,7 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
           {pendingDoctorsForTable.length === 0 ? (
             <div className="p-8 text-center text-xs sm:text-sm text-slate-500">
               {totalPendingCount === 0
-                ? 'جميع الأطباء الـ 143 أكملوا تقديم رغباتهم بنجاح.'
+                ? `جميع الأطباء النشطين (${activeDoctors.length}) أكملوا تقديم رغباتهم بنجاح.`
                 : 'لا يوجد طبيب غير مكمل يطابق معايير البحث الحالية.'}
             </div>
           ) : (
@@ -723,7 +729,7 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
                 data-testid="completed-doctors-counter"
                 className="font-mono-tabular rounded-lg border border-teal-200 bg-teal-50 px-3 py-1.5 text-xs font-bold text-teal-900"
               >
-                أكمل الترشيح: {totalCompletedCount} / {doctors.length}
+                أكمل الترشيح: {totalCompletedCount} / {activeDoctors.length}
               </span>
               {query && (
                 <span className="font-mono-tabular text-xs font-medium text-slate-500">

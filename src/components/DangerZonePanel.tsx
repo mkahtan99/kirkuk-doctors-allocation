@@ -12,6 +12,7 @@ import {
   DangerResetMode,
 } from '../utils/dangerZone';
 import { DangerResetModal } from './DangerResetModal';
+import { getActiveDoctors } from '../utils/doctorStatus';
 
 interface DangerZonePanelProps {
   state: SystemState;
@@ -30,7 +31,8 @@ export const DangerZonePanel: React.FC<DangerZonePanelProps> = ({
 }) => {
   const [selectedMode, setSelectedMode] = useState<DangerResetMode | null>(null);
 
-  const submittedDoctorsCount = state.doctors.filter(
+  const activeDoctors = getActiveDoctors(state.doctors);
+  const submittedDoctorsCount = activeDoctors.filter(
     (d) => d.preferences.length > 0
   ).length;
   const savedTiesCount = Object.keys(state.tieResolutions).length;
@@ -72,7 +74,7 @@ export const DangerZonePanel: React.FC<DangerZonePanelProps> = ({
               الأطباء المكملون للترشيح حالياً
             </p>
             <p className="font-mono-tabular mt-1 text-base font-bold text-slate-900">
-              {submittedDoctorsCount} / {state.doctors.length}
+              {submittedDoctorsCount} / {activeDoctors.length}
             </p>
           </div>
           <div className="rounded-lg border border-red-200 bg-white px-4 py-3">

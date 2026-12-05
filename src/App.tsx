@@ -20,6 +20,7 @@ import {
   saveDoctorPreferencesInCloud,
   SeedCloudResult,
   seedInitialDataToFirestore,
+  setDoctorActiveStatusInCloud,
   subscribeToFirestoreState,
   SyncMissingDoctorsResult,
   syncMissingSeedDoctorsToFirestore,
@@ -63,6 +64,11 @@ import {
   buildDoctorPasswordAuditSummary,
   validateDoctorPasswordChange,
 } from './utils/doctorPassword';
+import {
+  buildDoctorStatusAuditSummary,
+  DOCTOR_DEACTIVATED_SESSION_NOTICE,
+  isDoctorActive,
+} from './utils/doctorStatus';
 
 function makeLog(
   actorRole: AuditActorRole,
@@ -105,6 +111,9 @@ export default function App() {
   });
   const [loggedInDoctorId, setLoggedInDoctorId] = useState<string | null>(() =>
     loadActiveDoctorSession()
+  );
+  const [doctorSessionNotice, setDoctorSessionNotice] = useState<string | null>(
+    null
   );
   const [adminSession, setAdminSession] = useState<AdminSession | null>(null);
   const adminSessionRef = useRef<AdminSession | null>(adminSession);
@@ -216,6 +225,17 @@ export default function App() {
     });
   }, [state.adminUsers]);
 
+  // Immediately kick out any logged-in doctor whose account is deactivated in Firestore
+  useEffect(() => {
+    if (!loggedInDoctorId) return;
+    const currentDoc = state.doctors.find((d) => d.id === loggedInDoctorId);
+    if (currentDoc && !isDoctorActive(currentDoc)) {
+      setLoggedInDoctorId(null);
+      clearActiveDoctorSession();
+      setDoctorSessionNotice(DOCTOR_DEACTIVATED_SESSION_NOTICE);
+    }
+  }, [loggedInDoctorId, state.doctors]);
+
   const syncWithCloud = (promise: Promise<unknown>) => {
     void promise
       .then(() => {
@@ -249,6 +269,12 @@ export default function App() {
     const targetDoc = prev.doctors.find((d) => d.id === doctorId);
     if (!targetDoc) {
       return { ok: false, error: 'لم يتم العثور على سجل الطبيب في النظام.' };
+    }
+    if (!isDoctorActive(targetDoc)) {
+      setLoggedInDoctorId(null);
+      clearActiveDoctorSession();
+      setDoctorSessionNotice(DOCTOR_DEACTIVATED_SESSION_NOTICE);
+      return { ok: false, error: DOCTOR_DEACTIVATED_SESSION_NOTICE };
     }
     const specNames = new Map(prev.specialties.map((s) => [s.id, s.name]));
     const topChoices = preferences
@@ -310,6 +336,15 @@ export default function App() {
       return {
         ok: false,
         error: 'لم يتم العثور على سجل الطبيب في النظام.',
+      };
+    }
+    if (!isDoctorActive(targetDoc)) {
+      setLoggedInDoctorId(null);
+      clearActiveDoctorSession();
+      setDoctorSessionNotice(DOCTOR_DEACTIVATED_SESSION_NOTICE);
+      return {
+        ok: false,
+        error: DOCTOR_DEACTIVATED_SESSION_NOTICE,
       };
     }
 
@@ -624,6 +659,69 @@ export default function App() {
     }));
 
     syncWithCloud(saveDoctorInCloud(doctor, log));
+  };
+
+  const handleSetDoctorActiveStatus = async (
+    doctorId: string,
+    nextIsActive: boolean,
+    reason = ''
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!hasAdminPermission(adminSessionRef.current, 'manage_doctors')) {
+      return { ok: false, error: 'لا تملك صلاحية إدارة حسابات الأطباء.' };
+    }
+    const prev = stateRef.current;
+    const target = prev.doctors.find((d) => d.id === doctorId);
+    if (!target) {
+      return { ok: false, error: 'لم يتم العثور على سجل الطبيب المطلوب.' };
+    }
+
+    const log = makeLog(
+      'admin',
+      formatAdminActorName(adminSessionRef.current),
+      nextIsActive ? 'DOCTOR_REACTIVATED' : 'DOCTOR_DEACTIVATED',
+      buildDoctorStatusAuditSummary(
+        nextIsActive ? 'reactivate' : 'deactivate',
+        target,
+        reason
+      )
+    );
+
+    try {
+      const updatedDoctor = await setDoctorActiveStatusInCloud(
+        target,
+        nextIsActive,
+        reason,
+        log
+      );
+
+      setState((curr) => ({
+        ...curr,
+        doctors: curr.doctors.map((d) => (d.id === doctorId ? updatedDoctor : d)),
+        auditLogs: [log, ...curr.auditLogs],
+      }));
+
+      if (!nextIsActive && loggedInDoctorId === doctorId) {
+        setLoggedInDoctorId(null);
+        clearActiveDoctorSession();
+        setDoctorSessionNotice(DOCTOR_DEACTIVATED_SESSION_NOTICE);
+      }
+
+      setCloudStatus('connected');
+      setCloudStatusDetail('متصل لحظياً بقاعدة بيانات Cloud Firestore');
+      return { ok: true };
+    } catch (err) {
+      setCloudStatus('disconnected');
+      setCloudStatusDetail(
+        err instanceof Error
+          ? err.message
+          : 'تعذر تحديث حالة حساب الطبيب في Firestore'
+      );
+      return {
+        ok: false,
+        error:
+          'تعذر تحديث حالة حساب الطبيب في قاعدة البيانات السحابية. تحقق من الاتصال وحاول مجدداً.',
+      };
+    }
   };
 
   const handleDeleteDoctor = (doctorId: string) => {
@@ -1153,7 +1251,10 @@ export default function App() {
             allocation={allocation}
             settings={state.settings}
             loggedInDoctorId={loggedInDoctorId}
+            doctorSessionNotice={doctorSessionNotice}
+            onClearDoctorSessionNotice={() => setDoctorSessionNotice(null)}
             onLoginDoctor={(id) => {
+              setDoctorSessionNotice(null);
               setLoggedInDoctorId(id);
               saveActiveDoctorSession(id);
             }}
@@ -1189,6 +1290,7 @@ export default function App() {
             onToggleSpecialtyTag={handleToggleSpecialtyTag}
             onGenerateAllPasswords={handleGenerateAllPasswords}
             onSaveDoctor={handleSaveDoctor}
+            onSetDoctorActiveStatus={handleSetDoctorActiveStatus}
             onDeleteDoctor={handleDeleteDoctor}
             onImportDoctorsList={handleImportDoctorsList}
             onRestoreFullState={handleRestoreFullState}

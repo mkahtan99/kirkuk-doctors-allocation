@@ -24,6 +24,8 @@ import {
   CloudUpload,
   RefreshCw,
   UserCog,
+  UserX,
+  UserCheck,
 } from 'lucide-react';
 import {
   ALL_SPECIALTY_TAGS,
@@ -43,6 +45,10 @@ import {
   parseFullStateJson,
 } from '../utils/importExport';
 import { DoctorEditModal } from './DoctorEditModal';
+import {
+  DoctorDeactivateModal,
+  DoctorStatusModalTarget,
+} from './DoctorDeactivateModal';
 import { JsonPasteModal } from './JsonPasteModal';
 import { TestSuitePanel } from './TestSuitePanel';
 import { DangerZonePanel } from './DangerZonePanel';
@@ -50,7 +56,17 @@ import { AdminUsersPanel } from './AdminUsersPanel';
 import { SeedCloudResult, SyncMissingDoctorsResult } from '../services/firestoreService';
 import { validateAdminPasswordChange } from '../utils/adminAuth';
 import { DangerResetMode } from '../utils/dangerZone';
-import { buildDynamicRankMap, sortDoctorsByGpaDesc } from '../utils/doctorRanking';
+import {
+  buildActiveDynamicRankMap,
+  sortDoctorsByGpaDesc,
+} from '../utils/doctorRanking';
+import {
+  DoctorActiveFilter,
+  filterDoctorsByActiveState,
+  getActiveDoctors,
+  getInactiveDoctors,
+  isDoctorActive,
+} from '../utils/doctorStatus';
 import {
   ALL_ADMIN_PERMISSIONS,
   AdminUserDraftInput,
@@ -92,6 +108,11 @@ interface AdminDashboardViewProps {
   onToggleSpecialtyTag: (specId: string, tag: SpecialtyTag) => void;
   onGenerateAllPasswords: () => void;
   onSaveDoctor: (doctor: Doctor, isNew: boolean) => void;
+  onSetDoctorActiveStatus: (
+    doctorId: string,
+    nextIsActive: boolean,
+    reason?: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   onDeleteDoctor: (doctorId: string) => void;
   onImportDoctorsList: (doctors: Doctor[], sourceLabel: string) => void;
   onRestoreFullState: (newState: SystemState) => void;
@@ -139,6 +160,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   onToggleSpecialtyTag,
   onGenerateAllPasswords,
   onSaveDoctor,
+  onSetDoctorActiveStatus,
   onDeleteDoctor,
   onImportDoctorsList,
   onRestoreFullState,
@@ -175,12 +197,15 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
   // Doctors tab state
   const [docSearch, setDocSearch] = useState('');
+  const [docActiveFilter, setDocActiveFilter] = useState<DoctorActiveFilter>('active');
   const [docStatusFilter, setDocStatusFilter] = useState<'all' | 'accepted' | 'waitlist' | 'tie_pending'>('all');
   const [showPasswords, setShowPasswords] = useState(false);
   const [pageSize, setPageSize] = useState<number>(50);
   const [pageIndex, setPageIndex] = useState<number>(0);
   const [editingDoctor, setEditingDoctor] = useState<Doctor | null>(null);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
+  const [statusModalTarget, setStatusModalTarget] =
+    useState<DoctorStatusModalTarget | null>(null);
 
   // Modals & confirmations
   const [isJsonModalOpen, setIsJsonModalOpen] = useState(false);
@@ -200,8 +225,17 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     [state.doctors]
   );
 
+  const activeDoctorsList = useMemo(
+    () => getActiveDoctors(state.doctors),
+    [state.doctors]
+  );
+  const inactiveDoctorsList = useMemo(
+    () => getInactiveDoctors(state.doctors),
+    [state.doctors]
+  );
+
   const dynamicRankByDoctorId = useMemo(
-    () => buildDynamicRankMap(state.doctors),
+    () => buildActiveDynamicRankMap(state.doctors),
     [state.doctors]
   );
 
@@ -564,19 +598,27 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   };
 
   // Filtered doctors list
-  const filteredDoctors = sortDoctorsByGpaDesc(state.doctors).filter((doc) => {
+  const filteredDoctors = sortDoctorsByGpaDesc(
+    filterDoctorsByActiveState(state.doctors, docActiveFilter)
+  ).filter((doc) => {
+    const active = isDoctorActive(doc);
     const alloc = allocation.byDoctorId[doc.id];
-    if (docStatusFilter !== 'all' && alloc?.status !== docStatusFilter) {
+    if (
+      docActiveFilter !== 'inactive' &&
+      docStatusFilter !== 'all' &&
+      (!active || alloc?.status !== docStatusFilter)
+    ) {
       return false;
     }
     const q = docSearch.trim().toLowerCase();
     if (!q) return true;
-    const dynRank = dynamicRankByDoctorId.get(doc.id) ?? doc.seq;
+    const dynRank = dynamicRankByDoctorId.get(doc.id);
     return (
       doc.fullName.toLowerCase().includes(q) ||
-      String(dynRank).includes(q) ||
+      (dynRank !== undefined && String(dynRank).includes(q)) ||
       doc.username.toLowerCase().includes(q) ||
-      doc.workplace.toLowerCase().includes(q)
+      doc.workplace.toLowerCase().includes(q) ||
+      (doc.deactivatedReason?.toLowerCase().includes(q) ?? false)
     );
   });
 
@@ -611,7 +653,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           ? `التحكم وكسر التعادل (${allocation.conflicts.length})`
           : 'التحكم وكسر التعادل',
     },
-    { key: 'doctors', label: `الأطباء وكلمات المرور (${state.doctors.length})` },
+    {
+      key: 'doctors',
+      label:
+        inactiveDoctorsList.length > 0
+          ? `الأطباء وكلمات المرور (${activeDoctorsList.length} نشط · ${inactiveDoctorsList.length} معطّل)`
+          : `الأطباء وكلمات المرور (${activeDoctorsList.length})`,
+    },
     { key: 'specialties', label: `الاختصاصات والمقاعد (${state.specialties.length})` },
     { key: 'reports', label: `التقارير وسجل التدقيق (${state.auditLogs.length})` },
     { key: 'testsuite', label: 'فحص النظام الآلي (Test Suite)' },
@@ -1321,8 +1369,138 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             </div>
           )}
 
-          <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 lg:flex-row lg:items-center lg:justify-between">
-            <div className="flex flex-wrap items-center gap-3 flex-1">
+          <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4">
+            {/* Row 1: Account Activity Filter (Active / Inactive / All) + Action Buttons */}
+            <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+              <div
+                role="group"
+                aria-label="تصفية حسابات الأطباء حسب حالة التفعيل"
+                className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1"
+              >
+                <button
+                  type="button"
+                  data-testid="filter-doctors-active"
+                  onClick={() => {
+                    setDocActiveFilter('active');
+                    setPageIndex(0);
+                  }}
+                  className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    docActiveFilter === 'active'
+                      ? 'bg-white text-teal-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  الأطباء النشطون ({activeDoctorsList.length})
+                </button>
+                <button
+                  type="button"
+                  data-testid="filter-doctors-inactive"
+                  onClick={() => {
+                    setDocActiveFilter('inactive');
+                    setDocStatusFilter('all');
+                    setPageIndex(0);
+                  }}
+                  className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    docActiveFilter === 'inactive'
+                      ? 'bg-white text-red-800 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  الحسابات المُلغى تفعيلها ({inactiveDoctorsList.length})
+                </button>
+                <button
+                  type="button"
+                  data-testid="filter-doctors-all"
+                  onClick={() => {
+                    setDocActiveFilter('all');
+                    setPageIndex(0);
+                  }}
+                  className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    docActiveFilter === 'all'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  الكل ({state.doctors.length})
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={!canManageDoctors}
+                  onClick={() => setShowPasswords((p) => !p)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  {showPasswords ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                  <span>{showPasswords ? 'إخفاء كلمات المرور' : 'إظهار كلمات المرور'}</span>
+                </button>
+
+                {!confirmRegenPass ? (
+                  <button
+                    type="button"
+                    disabled={!canManageDoctors}
+                    onClick={() => setConfirmRegenPass(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    <KeyRound className="h-3.5 w-3.5 text-amber-700" />
+                    <span>توليد كلمات مرور للجميع</span>
+                  </button>
+                ) : (
+                  <div className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1">
+                    <span className="text-xs font-semibold text-amber-900">توليد جديد؟</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onGenerateAllPasswords();
+                        setConfirmRegenPass(false);
+                        setShowPasswords(true);
+                        setStatusNotice({
+                          type: 'success',
+                          text: 'تم توليد كلمات مرور جديدة وفريدة لجميع الأطباء.',
+                        });
+                      }}
+                      className="rounded bg-amber-800 px-2 py-1 text-xs font-semibold text-white"
+                    >
+                      تأكيد
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmRegenPass(false)}
+                      className="rounded bg-white px-2 py-1 text-xs border border-slate-300"
+                    >
+                      إلغاء
+                    </button>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  disabled={!canManageDoctors}
+                  onClick={() => exportCredentialsExcel(state.doctors)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5" />
+                  <span>تصدير الحسابات Excel (.xlsx)</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!canManageDoctors}
+                  onClick={() => {
+                    setEditingDoctor(null);
+                    setIsEditModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>إضافة طبيب</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Row 2: Search + Allocation Status Filter */}
+            <div className="flex flex-wrap items-center gap-3 border-t border-slate-100 pt-3">
               <div className="relative flex-1 min-w-[220px] max-w-sm">
                 <Search className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                 <label htmlFor="admin-doc-search" className="sr-only">
@@ -1341,188 +1519,186 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 />
               </div>
 
-              <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
-                {(
-                  [
-                    ['all', 'الكل'],
-                    ['accepted', 'مقبول'],
-                    ['waitlist', 'احتياط'],
-                    ['tie_pending', 'تعادل'],
-                  ] as const
-                ).map(([st, lbl]) => (
-                  <button
-                    key={st}
-                    type="button"
-                    onClick={() => {
-                      setDocStatusFilter(st);
-                      setPageIndex(0);
-                    }}
-                    className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                      docStatusFilter === st
-                        ? 'bg-white text-slate-900 shadow-sm'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    {lbl}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={!canManageDoctors}
-                onClick={() => setShowPasswords((p) => !p)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
-              >
-                {showPasswords ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                <span>{showPasswords ? 'إخفاء كلمات المرور' : 'إظهار كلمات المرور'}</span>
-              </button>
-
-              {!confirmRegenPass ? (
-                <button
-                  type="button"
-                  disabled={!canManageDoctors}
-                  onClick={() => setConfirmRegenPass(true)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
-                >
-                  <KeyRound className="h-3.5 w-3.5 text-amber-700" />
-                  <span>توليد كلمات مرور للجميع</span>
-                </button>
-              ) : (
-                <div className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1">
-                  <span className="text-xs font-semibold text-amber-900">توليد جديد؟</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onGenerateAllPasswords();
-                      setConfirmRegenPass(false);
-                      setShowPasswords(true);
-                      setStatusNotice({
-                        type: 'success',
-                        text: 'تم توليد كلمات مرور جديدة وفريدة لجميع الأطباء.',
-                      });
-                    }}
-                    className="rounded bg-amber-800 px-2 py-1 text-xs font-semibold text-white"
-                  >
-                    تأكيد
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmRegenPass(false)}
-                    className="rounded bg-white px-2 py-1 text-xs border border-slate-300"
-                  >
-                    إلغاء
-                  </button>
+              {docActiveFilter !== 'inactive' && (
+                <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+                  {(
+                    [
+                      ['all', 'الكل'],
+                      ['accepted', 'مقبول'],
+                      ['waitlist', 'احتياط'],
+                      ['tie_pending', 'تعادل'],
+                    ] as const
+                  ).map(([st, lbl]) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => {
+                        setDocStatusFilter(st);
+                        setPageIndex(0);
+                      }}
+                      className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        docStatusFilter === st
+                          ? 'bg-white text-slate-900 shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
                 </div>
               )}
-
-              <button
-                type="button"
-                disabled={!canManageDoctors}
-                onClick={() => exportCredentialsExcel(state.doctors)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-45"
-              >
-                <FileSpreadsheet className="h-3.5 w-3.5" />
-                <span>تصدير الحسابات Excel (.xlsx)</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={!canManageDoctors}
-                onClick={() => {
-                  setEditingDoctor(null);
-                  setIsEditModalOpen(true);
-                }}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-45"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>إضافة طبيب</span>
-              </button>
             </div>
           </div>
 
           {/* Doctors Table */}
           <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-right text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
-                    <th className="px-3 py-2.5 font-semibold w-14">ت</th>
-                    <th className="px-3 py-2.5 font-semibold">الاسم الكامل</th>
-                    <th className="px-3 py-2.5 font-semibold w-20">المعدل</th>
-                    <th className="px-3 py-2.5 font-semibold w-14">الجنس</th>
-                    <th className="px-3 py-2.5 font-semibold">محل الاشتغال</th>
-                    <th className="px-3 py-2.5 font-semibold">اسم المستخدم</th>
-                    <th className="px-3 py-2.5 font-semibold">كلمة المرور</th>
-                    <th className="px-3 py-2.5 font-semibold">القبول الحالي</th>
-                    <th className="px-3 py-2.5 font-semibold w-24">إجراءات</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {pagedDoctors.map((doc) => {
-                    const alloc = allocation.byDoctorId[doc.id];
-                    const dynRank = dynamicRankByDoctorId.get(doc.id) ?? doc.seq;
-                    return (
-                      <tr key={doc.id} className="hover:bg-slate-50">
-                        <td className="px-3 py-2.5 font-mono-tabular text-slate-500">{dynRank}</td>
-                        <td className="px-3 py-2.5 font-medium text-slate-900">{doc.fullName}</td>
-                        <td className="px-3 py-2.5 font-mono-tabular font-semibold text-slate-900">
-                          {Number(doc.gpa.toFixed(5))}
-                        </td>
-                        <td className="px-3 py-2.5 text-slate-600">{doc.gender}</td>
-                        <td className="px-3 py-2.5 text-slate-600 max-w-[160px] truncate">
-                          {doc.workplace}
-                        </td>
-                        <td dir="ltr" className="px-3 py-2.5 font-mono-tabular text-right text-slate-700">
-                          {doc.username}
-                        </td>
-                        <td dir="ltr" className="px-3 py-2.5 font-mono-tabular text-right text-slate-800">
-                          {canManageDoctors && showPasswords ? doc.password : '••••••••'}
-                        </td>
-                        <td className="px-3 py-2.5">
-                          {alloc?.status === 'accepted' ? (
-                            <span className="font-semibold text-teal-800">
-                              {alloc.specialtyName}
-                            </span>
-                          ) : alloc?.status === 'tie_pending' ? (
-                            <span className="font-semibold text-amber-700">تعادل معلق</span>
-                          ) : (
-                            <span className="text-slate-500">احتياط</span>
-                          )}
-                        </td>
-                        <td className="px-3 py-2.5">
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              disabled={!canManageDoctors}
-                              onClick={() => {
-                                setEditingDoctor(doc);
-                                setIsEditModalOpen(true);
-                              }}
-                              aria-label={`تعديل ${doc.fullName}`}
-                              className="rounded border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-35"
-                            >
-                              <Edit3 className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={!canManageDoctors}
-                              onClick={() => onDeleteDoctor(doc.id)}
-                              aria-label={`حذف ${doc.fullName}`}
-                              className="rounded border border-slate-200 p-1.5 text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-35"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+            {pagedDoctors.length === 0 ? (
+              <div className="p-10 text-center text-xs sm:text-sm text-slate-500">
+                {docActiveFilter === 'inactive' && inactiveDoctorsList.length === 0
+                  ? 'لا توجد حسابات أطباء مُلغى تفعيلها حالياً.'
+                  : 'لا يوجد أطباء يطابقون معايير البحث أو التصفية الحالية.'}
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-right text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                      <th className="px-3 py-2.5 font-semibold w-14">ت</th>
+                      <th className="px-3 py-2.5 font-semibold">الاسم الكامل</th>
+                      <th className="px-3 py-2.5 font-semibold w-20">المعدل</th>
+                      <th className="px-3 py-2.5 font-semibold w-14">الجنس</th>
+                      <th className="px-3 py-2.5 font-semibold">محل الاشتغال</th>
+                      <th className="px-3 py-2.5 font-semibold">اسم المستخدم</th>
+                      <th className="px-3 py-2.5 font-semibold">كلمة المرور</th>
+                      <th className="px-3 py-2.5 font-semibold">القبول / الحالة</th>
+                      <th className="px-3 py-2.5 font-semibold w-44">إجراءات</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {pagedDoctors.map((doc) => {
+                      const active = isDoctorActive(doc);
+                      const alloc = allocation.byDoctorId[doc.id];
+                      const dynRank = dynamicRankByDoctorId.get(doc.id);
+                      return (
+                        <tr
+                          key={doc.id}
+                          className={
+                            active
+                              ? 'hover:bg-slate-50'
+                              : 'bg-red-50/35 hover:bg-red-50/60'
+                          }
+                        >
+                          <td className="px-3 py-2.5 font-mono-tabular text-slate-500">
+                            {active ? (dynRank ?? doc.seq) : '—'}
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`font-medium ${
+                                  active
+                                    ? 'text-slate-900'
+                                    : 'text-slate-500 line-through decoration-red-400'
+                                }`}
+                              >
+                                {doc.fullName}
+                              </span>
+                              {!active && (
+                                <span className="rounded border border-red-200 bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-800">
+                                  مُلغى تفعيله
+                                </span>
+                              )}
+                            </div>
+                            {!active && doc.deactivatedReason && (
+                              <p className="mt-0.5 text-[11px] text-red-700">
+                                السبب: {doc.deactivatedReason}
+                              </p>
+                            )}
+                          </td>
+                          <td className="px-3 py-2.5 font-mono-tabular font-semibold text-slate-900">
+                            {Number(doc.gpa.toFixed(5))}
+                          </td>
+                          <td className="px-3 py-2.5 text-slate-600">{doc.gender}</td>
+                          <td className="px-3 py-2.5 text-slate-600 max-w-[160px] truncate">
+                            {doc.workplace}
+                          </td>
+                          <td dir="ltr" className="px-3 py-2.5 font-mono-tabular text-right text-slate-700">
+                            {doc.username}
+                          </td>
+                          <td dir="ltr" className="px-3 py-2.5 font-mono-tabular text-right text-slate-800">
+                            {canManageDoctors && showPasswords ? doc.password : '••••••••'}
+                          </td>
+                          <td className="px-3 py-2.5">
+                            {!active ? (
+                              <span className="font-semibold text-red-700">
+                                مستبعد من التوزيع
+                              </span>
+                            ) : alloc?.status === 'accepted' ? (
+                              <span className="font-semibold text-teal-800">
+                                {alloc.specialtyName}
+                              </span>
+                            ) : alloc?.status === 'tie_pending' ? (
+                              <span className="font-semibold text-amber-700">تعادل معلق</span>
+                            ) : (
+                              <span className="text-slate-500">احتياط</span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={!canManageDoctors}
+                                onClick={() => {
+                                  setEditingDoctor(doc);
+                                  setIsEditModalOpen(true);
+                                }}
+                                aria-label={`تعديل ${doc.fullName}`}
+                                className="rounded border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-35"
+                              >
+                                <Edit3 className="h-3.5 w-3.5" />
+                              </button>
+                              {active ? (
+                                <button
+                                  type="button"
+                                  disabled={!canManageDoctors}
+                                  onClick={() =>
+                                    setStatusModalTarget({
+                                      doctor: doc,
+                                      action: 'deactivate',
+                                      allocation: alloc,
+                                    })
+                                  }
+                                  aria-label={`إلغاء تفعيل حساب ${doc.fullName}`}
+                                  className="inline-flex items-center gap-1 rounded border border-red-200 bg-red-50 px-2 py-1 text-[11px] font-semibold text-red-700 transition-colors hover:bg-red-700 hover:text-white disabled:cursor-not-allowed disabled:opacity-35 whitespace-nowrap shrink-0"
+                                >
+                                  <UserX className="h-3.5 w-3.5" />
+                                  <span>إلغاء تفعيل الحساب</span>
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={!canManageDoctors}
+                                  onClick={() =>
+                                    setStatusModalTarget({
+                                      doctor: doc,
+                                      action: 'reactivate',
+                                    })
+                                  }
+                                  aria-label={`إعادة تفعيل حساب ${doc.fullName}`}
+                                  className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-800 transition-colors hover:bg-emerald-700 hover:text-white disabled:cursor-not-allowed disabled:opacity-35 whitespace-nowrap shrink-0"
+                                >
+                                  <UserCheck className="h-3.5 w-3.5" />
+                                  <span>إعادة تفعيل الحساب</span>
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
 
             {/* Pagination Bar */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600">
@@ -1922,6 +2098,24 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         specialties={state.specialties}
         onClose={() => setIsEditModalOpen(false)}
         onSave={onSaveDoctor}
+      />
+
+      <DoctorDeactivateModal
+        target={statusModalTarget}
+        onClose={() => setStatusModalTarget(null)}
+        onConfirm={async (doctorId, nextIsActive, reason) => {
+          const res = await onSetDoctorActiveStatus(doctorId, nextIsActive, reason);
+          if (res.ok) {
+            const docName = doctorMap.get(doctorId)?.fullName ?? 'الطبيب';
+            setStatusNotice({
+              type: 'success',
+              text: nextIsActive
+                ? `تمت إعادة تفعيل حساب الطبيب (${docName}) وإرجاعه إلى المفاضلة التلقائية بنجاح.`
+                : `تم إلغاء تفعيل حساب الطبيب (${docName}) واستبعاده من التوزيع وإعادة احتساب المقاعد فوراً.`,
+            });
+          }
+          return res;
+        }}
       />
 
       <JsonPasteModal

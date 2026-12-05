@@ -1,5 +1,6 @@
 import { AllocationResult, Doctor } from '../types/allocation';
 import { buildDynamicRankMap, sortDoctorsByGpaDesc } from './doctorRanking';
+import { getActiveDoctors } from './doctorStatus';
 
 export const MIN_DOCTOR_PREFERENCES = 10;
 export const MAX_DOCTOR_PREFERENCES = 32;
@@ -19,9 +20,10 @@ export function getCompletedDoctorsSorted(
   totalCompletedCount: number;
   filteredCompleted: Doctor[];
 } {
-  const rankMap = buildDynamicRankMap(doctors);
+  const activeDoctors = getActiveDoctors(doctors);
+  const rankMap = buildDynamicRankMap(activeDoctors);
   const completedSorted = sortDoctorsByGpaDesc(
-    doctors.filter((doc) => doc.preferences.length > 0)
+    activeDoctors.filter((doc) => doc.preferences.length > 0)
   );
 
   const q = rawQuery.trim().toLowerCase();
@@ -58,9 +60,10 @@ export function getPendingDoctorsSorted(
   totalPendingCount: number;
   filteredPending: Doctor[];
 } {
-  const rankMap = buildDynamicRankMap(doctors);
+  const activeDoctors = getActiveDoctors(doctors);
+  const rankMap = buildDynamicRankMap(activeDoctors);
   const pendingSorted = sortDoctorsByGpaDesc(
-    doctors.filter((doc) => !doc.preferences || doc.preferences.length === 0)
+    activeDoctors.filter((doc) => !doc.preferences || doc.preferences.length === 0)
   );
 
   const q = rawQuery.trim().toLowerCase();

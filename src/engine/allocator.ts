@@ -5,6 +5,7 @@ import {
   Specialty,
   TieConflict,
 } from '../types/allocation';
+import { getActiveDoctors } from '../utils/doctorStatus';
 
 function formatGpaKey(gpa: number): string {
   return Number(gpa).toFixed(6);
@@ -14,10 +15,12 @@ function formatGpaKey(gpa: number): string {
  * Pure, deterministic Global Recalculation Engine.
  *
  * Rules:
- * 1. Sort doctors strictly descending by GPA (no gender quota).
- * 2. Group doctors sharing the exact same GPA into tiers.
- * 3. Award each doctor their highest-ranked preference that still has an open seat.
- * 4. If multiple doctors in the same GPA tier compete for the last remaining seat(s)
+ * 1. Exclude soft-deactivated doctors (`isActive === false`) completely so any seat they held
+ *    is automatically freed and reallocated to the next eligible active doctor.
+ * 2. Sort active doctors strictly descending by GPA (no gender quota).
+ * 3. Group doctors sharing the exact same GPA into tiers.
+ * 4. Award each doctor their highest-ranked preference that still has an open seat.
+ * 5. If multiple doctors in the same GPA tier compete for the last remaining seat(s)
  *    of the same specialty (contenders > remainingSeats):
  *    - If an Admin manual tie-break resolution exists covering all current contenders,
  *      award the available seat(s) to the top priority contender(s) and cascade the rest
@@ -30,6 +33,8 @@ export function runGlobalAllocation(
   doctors: Doctor[],
   tieResolutions: Record<string, string[]> = {}
 ): AllocationResult {
+  const activeDoctors = getActiveDoctors(doctors);
+
   const specialtyMap = new Map<string, Specialty>();
   const remainingSeatsBySpecialty: Record<string, number> = {};
   const heldSeatsBySpecialty: Record<string, number> = {};
@@ -51,9 +56,9 @@ export function runGlobalAllocation(
   const tiePendingDoctorIds: string[] = [];
   const conflicts: TieConflict[] = [];
 
-  // Group doctors by exact GPA (rounded to 4 decimal places to avoid float drift)
+  // Group active doctors by exact GPA (rounded to 6 decimal places to avoid float drift)
   const tierMap = new Map<string, Doctor[]>();
-  for (const doc of doctors) {
+  for (const doc of activeDoctors) {
     const key = formatGpaKey(doc.gpa);
     const list = tierMap.get(key);
     if (list) {
@@ -235,7 +240,7 @@ export function runGlobalAllocation(
   }
 
   // Sort waitlist and tiePending doctors by GPA descending, then seq ascending
-  const docById = new Map(doctors.map((d) => [d.id, d]));
+  const docById = new Map(activeDoctors.map((d) => [d.id, d]));
   const sortDescGpa = (aId: string, bId: string) => {
     const a = docById.get(aId);
     const b = docById.get(bId);
