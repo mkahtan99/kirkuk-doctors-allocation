@@ -14,6 +14,8 @@ import {
 import { db, logFirestoreError, OperationType } from '../firebase';
 import { createInitialSystemState } from '../data/seedData';
 import {
+  AdminSession,
+  AdminUser,
   AuditLogEntry,
   Doctor,
   Specialty,
@@ -24,6 +26,10 @@ import {
   DEFAULT_ADMIN_PASSWORD,
   resolveAdminPasswordFromDoc,
 } from '../utils/adminAuth';
+import {
+  authenticateSubAdminCredentials,
+  sanitizeAdminUsersFromFirestore,
+} from '../utils/adminRbac';
 import {
   DangerResetMode,
   resetAllocationSettingsPreservingPassword,
@@ -85,9 +91,24 @@ function serializeSpecialty(spec: Specialty): Record<string, unknown> {
   };
 }
 
+function serializeAdminUser(user: AdminUser): Record<string, unknown> {
+  return {
+    id: user.id,
+    fullName: user.fullName,
+    roleTitle: user.roleTitle,
+    username: user.username,
+    password: user.password,
+    isActive: user.isActive,
+    permissions: [...user.permissions],
+    createdAt: user.createdAt,
+    updatedAt: user.updatedAt,
+  };
+}
+
 function serializeSystemConfig(
   settings: SystemSettings,
-  tieResolutions: Record<string, string[]>
+  tieResolutions: Record<string, string[]>,
+  adminUsers: AdminUser[] = []
 ): Record<string, unknown> {
   const effectiveAdminPassword =
     settings.adminPassword && settings.adminPassword.trim().length > 0
@@ -97,6 +118,7 @@ function serializeSystemConfig(
     adminPassword: effectiveAdminPassword,
     settings: { ...settings, adminPassword: effectiveAdminPassword },
     tieResolutions: { ...tieResolutions },
+    adminUsers: adminUsers.map(serializeAdminUser),
     updatedAt: new Date().toISOString(),
   };
 }
@@ -183,7 +205,11 @@ export async function seedInitialDataToFirestore(options?: {
       ops.push({
         type: 'set',
         ref: doc(db, COL_SYSTEM, DOC_SYSTEM_CONFIG),
-        data: serializeSystemConfig(seed.settings, seed.tieResolutions),
+        data: serializeSystemConfig(
+          seed.settings,
+          seed.tieResolutions,
+          seed.adminUsers
+        ),
       });
     }
 
@@ -307,7 +333,8 @@ export interface FirestoreSyncCallbacks {
   onSpecialtiesSnapshot: (specialties: Specialty[]) => void;
   onSystemConfigSnapshot: (
     settings: SystemSettings,
-    tieResolutions: Record<string, string[]>
+    tieResolutions: Record<string, string[]>,
+    adminUsers: AdminUser[]
   ) => void;
   onAuditLogsSnapshot: (logs: AuditLogEntry[]) => void;
   onConnectionStatus: (connected: boolean, errorMessage?: string) => void;
@@ -363,15 +390,18 @@ export function subscribeToFirestoreState(
         adminPassword?: unknown;
         settings?: SystemSettings;
         tieResolutions?: Record<string, string[]>;
+        adminUsers?: unknown;
       };
       const resolvedAdminPassword = resolveAdminPasswordFromDoc(data);
+      const adminUsers = sanitizeAdminUsersFromFirestore(data.adminUsers);
       if (data.settings) {
         callbacks.onSystemConfigSnapshot(
           {
             ...data.settings,
             adminPassword: resolvedAdminPassword,
           },
-          data.tieResolutions ?? {}
+          data.tieResolutions ?? {},
+          adminUsers
         );
       }
     },
@@ -476,9 +506,98 @@ export async function verifyAdminPasswordFromFirestore(
   }
 }
 
+export interface SubAdminVerifyResult {
+  ok: boolean;
+  source: 'firestore' | 'local-fallback';
+  session?: AdminSession;
+  adminUsers?: AdminUser[];
+  error?: string;
+}
+
+export async function verifySubAdminLoginFromFirestore(
+  username: string,
+  password: string,
+  fallbackLocalUsers: AdminUser[]
+): Promise<SubAdminVerifyResult> {
+  try {
+    const snap = await getDocFromServer(doc(db, COL_SYSTEM, DOC_SYSTEM_CONFIG));
+    const cloudUsers = snap.exists()
+      ? sanitizeAdminUsersFromFirestore(snap.data()?.adminUsers)
+      : fallbackLocalUsers;
+    const auth = authenticateSubAdminCredentials(cloudUsers, username, password);
+    return {
+      ok: auth.ok,
+      source: 'firestore',
+      session: auth.ok ? auth.session : undefined,
+      adminUsers: cloudUsers,
+      error: auth.ok ? undefined : auth.error,
+    };
+  } catch (error) {
+    logFirestoreError(
+      error,
+      OperationType.GET,
+      `${COL_SYSTEM}/${DOC_SYSTEM_CONFIG}`
+    );
+    const auth = authenticateSubAdminCredentials(fallbackLocalUsers, username, password);
+    return {
+      ok: auth.ok,
+      source: 'local-fallback',
+      session: auth.ok ? auth.session : undefined,
+      error: auth.ok ? undefined : auth.error,
+    };
+  }
+}
+
+export async function saveAdminUsersInCloud(
+  nextAdminUsers: AdminUser[],
+  settings: SystemSettings,
+  tieResolutions: Record<string, string[]>,
+  log: AuditLogEntry
+): Promise<void> {
+  try {
+    const systemRef = doc(db, COL_SYSTEM, DOC_SYSTEM_CONFIG);
+    const systemSnap = await getDocFromServer(systemRef);
+    const serializedUsers = nextAdminUsers.map(serializeAdminUser);
+
+    const ops: BatchOp[] = [];
+    if (systemSnap.exists()) {
+      ops.push({
+        type: 'update',
+        ref: systemRef,
+        data: {
+          adminUsers: serializedUsers,
+          updatedAt: new Date().toISOString(),
+        },
+      });
+    } else {
+      ops.push({
+        type: 'set',
+        ref: systemRef,
+        data: serializeSystemConfig(settings, tieResolutions, nextAdminUsers),
+      });
+    }
+
+    ops.push({
+      type: 'set',
+      ref: doc(db, COL_AUDIT_LOGS, log.id),
+      data: serializeAuditLog(log),
+    });
+
+    await commitBatchInChunks(ops);
+  } catch (error) {
+    logFirestoreError(
+      error,
+      OperationType.UPDATE,
+      `${COL_SYSTEM}/${DOC_SYSTEM_CONFIG}:adminUsers`
+    );
+    throw error;
+  }
+}
+
 export async function changeAdminPasswordInCloud(
   currentSettings: SystemSettings,
   tieResolutions: Record<string, string[]>,
+  adminUsers: AdminUser[],
   newPassword: string,
   log: AuditLogEntry
 ): Promise<SystemSettings> {
@@ -492,7 +611,7 @@ export async function changeAdminPasswordInCloud(
       {
         type: 'set',
         ref: doc(db, COL_SYSTEM, DOC_SYSTEM_CONFIG),
-        data: serializeSystemConfig(nextSettings, tieResolutions),
+        data: serializeSystemConfig(nextSettings, tieResolutions, adminUsers),
       },
       {
         type: 'set',
@@ -514,6 +633,7 @@ export async function changeAdminPasswordInCloud(
 export async function updateSystemConfigInCloud(
   settings: SystemSettings,
   tieResolutions: Record<string, string[]>,
+  adminUsers: AdminUser[],
   log: AuditLogEntry
 ): Promise<void> {
   try {
@@ -521,7 +641,7 @@ export async function updateSystemConfigInCloud(
       {
         type: 'set',
         ref: doc(db, COL_SYSTEM, DOC_SYSTEM_CONFIG),
-        data: serializeSystemConfig(settings, tieResolutions),
+        data: serializeSystemConfig(settings, tieResolutions, adminUsers),
       },
       {
         type: 'set',
@@ -637,6 +757,7 @@ export async function replaceAllDoctorsInCloud(
   nextDoctors: Doctor[],
   settings: SystemSettings,
   nextTieResolutions: Record<string, string[]>,
+  adminUsers: AdminUser[],
   log: AuditLogEntry
 ): Promise<void> {
   try {
@@ -659,7 +780,7 @@ export async function replaceAllDoctorsInCloud(
     ops.push({
       type: 'set',
       ref: doc(db, COL_SYSTEM, DOC_SYSTEM_CONFIG),
-      data: serializeSystemConfig(settings, nextTieResolutions),
+      data: serializeSystemConfig(settings, nextTieResolutions, adminUsers),
     });
     ops.push({
       type: 'set',
@@ -715,7 +836,11 @@ export async function replaceFullStateInCloud(
     ops.push({
       type: 'set',
       ref: doc(db, COL_SYSTEM, DOC_SYSTEM_CONFIG),
-      data: serializeSystemConfig(nextState.settings, nextState.tieResolutions),
+      data: serializeSystemConfig(
+        nextState.settings,
+        nextState.tieResolutions,
+        nextState.adminUsers ?? []
+      ),
     });
     ops.push({
       type: 'set',

@@ -82,6 +82,7 @@ export interface AuditLogEntry {
     | 'FINALIZED_TOGGLED'
     | 'PASSWORDS_GENERATED'
     | 'ADMIN_PASSWORD_CHANGED'
+    | 'ADMIN_USERS_UPDATED'
     | 'DOCTOR_SAVED'
     | 'DATA_IMPORTED'
     | 'DATA_EXPORTED'
@@ -90,6 +91,37 @@ export interface AuditLogEntry {
     | 'SETTINGS_RESET'
     | 'FULL_CYCLE_RESET';
   summary: string;
+}
+
+export type AdminPermission =
+  | 'view_only'
+  | 'manage_seats'
+  | 'manage_doctors'
+  | 'resolve_ties'
+  | 'approve_results'
+  | 'view_audit_logs'
+  | 'reset_system'
+  | 'manage_admins';
+
+export interface AdminUser {
+  id: string;
+  fullName: string;
+  roleTitle: string;
+  username: string;
+  password: string;
+  isActive: boolean;
+  permissions: AdminPermission[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdminSession {
+  kind: 'main_admin' | 'sub_admin';
+  adminUserId: string;
+  username: string;
+  displayName: string;
+  roleTitle: string;
+  permissions: AdminPermission[];
 }
 
 export interface SystemSettings {
@@ -106,5 +138,6 @@ export interface SystemState {
   // Keyed by TieConflict.id (`${gpa.toFixed(4)}__${specialtyId}`), value is ordered doctor IDs (highest priority first)
   tieResolutions: Record<string, string[]>;
   settings: SystemSettings;
+  adminUsers: AdminUser[];
   auditLogs: AuditLogEntry[];
 }

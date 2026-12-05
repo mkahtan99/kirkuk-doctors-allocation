@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ShieldCheck,
   AlertTriangle,
@@ -23,15 +23,15 @@ import {
   Upload,
   CloudUpload,
   RefreshCw,
+  UserCog,
 } from 'lucide-react';
 import {
   ALL_SPECIALTY_TAGS,
+  AdminSession,
   AllocationResult,
   AuditLogEntry,
   Doctor,
-  Specialty,
   SpecialtyTag,
-  SystemSettings,
   SystemState,
 } from '../types/allocation';
 import { getTagStyle } from '../data/seedData';
@@ -46,18 +46,43 @@ import { DoctorEditModal } from './DoctorEditModal';
 import { JsonPasteModal } from './JsonPasteModal';
 import { TestSuitePanel } from './TestSuitePanel';
 import { DangerZonePanel } from './DangerZonePanel';
+import { AdminUsersPanel } from './AdminUsersPanel';
 import { SeedCloudResult, SyncMissingDoctorsResult } from '../services/firestoreService';
 import { validateAdminPasswordChange } from '../utils/adminAuth';
 import { DangerResetMode } from '../utils/dangerZone';
 import { buildDynamicRankMap, sortDoctorsByGpaDesc } from '../utils/doctorRanking';
+import {
+  ALL_ADMIN_PERMISSIONS,
+  AdminUserDraftInput,
+  hasAdminPermission,
+  isMainAdminSession,
+} from '../utils/adminRbac';
 
 interface AdminDashboardViewProps {
   state: SystemState;
   allocation: AllocationResult;
-  isAdminAuthenticated: boolean;
-  onVerifyAdminLogin: (enteredPassword: string) => Promise<boolean>;
-  onAuthenticateAdmin: () => void;
+  adminSession: AdminSession | null;
+  adminSessionNotice: string | null;
+  onClearSessionNotice: () => void;
+  onLoginMainAdmin: (
+    enteredPassword: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onLoginSubAdmin: (
+    username: string,
+    password: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   onLogoutAdmin: () => void;
+  onVerifyAdminPasswordForAction: (enteredPassword: string) => Promise<boolean>;
+  onSaveAdminUser: (
+    draft: AdminUserDraftInput,
+    editingUserId?: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onToggleAdminUserStatus: (
+    userId: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onDeleteAdminUser: (
+    userId: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   onToggleSubmission: () => void;
   onToggleFinalized: () => void;
   onToggleShowTags: () => void;
@@ -89,15 +114,22 @@ type AdminTab =
   | 'specialties'
   | 'reports'
   | 'testsuite'
+  | 'admins'
   | 'danger';
 
 export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   state,
   allocation,
-  isAdminAuthenticated,
-  onVerifyAdminLogin,
-  onAuthenticateAdmin,
+  adminSession,
+  adminSessionNotice,
+  onClearSessionNotice,
+  onLoginMainAdmin,
+  onLoginSubAdmin,
   onLogoutAdmin,
+  onVerifyAdminPasswordForAction,
+  onSaveAdminUser,
+  onToggleAdminUserStatus,
+  onDeleteAdminUser,
   onToggleSubmission,
   onToggleFinalized,
   onToggleShowTags,
@@ -117,7 +149,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   onChangeAdminPassword,
   onExecuteDangerReset,
 }) => {
+  const [loginMode, setLoginMode] = useState<'main_admin' | 'sub_admin'>('main_admin');
   const [adminPassInput, setAdminPassInput] = useState('');
+  const [subAdminUsername, setSubAdminUsername] = useState('');
+  const [subAdminPassword, setSubAdminPassword] = useState('');
   const [loginError, setLoginError] = useState<string | null>(null);
   const [isVerifyingLogin, setIsVerifyingLogin] = useState(false);
   const [activeTab, setActiveTab] = useState<AdminTab>('control');
@@ -175,25 +210,81 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     [state.specialties]
   );
 
-  const handleAdminLogin = async (e: React.FormEvent) => {
+  const isMainAdmin = isMainAdminSession(adminSession);
+  const canManageSeats = hasAdminPermission(adminSession, 'manage_seats');
+  const canManageDoctors = hasAdminPermission(adminSession, 'manage_doctors');
+  const canResolveTies = hasAdminPermission(adminSession, 'resolve_ties');
+  const canApproveResults = hasAdminPermission(adminSession, 'approve_results');
+  const canViewAuditLogs = hasAdminPermission(adminSession, 'view_audit_logs');
+  const canResetSystem = hasAdminPermission(adminSession, 'reset_system');
+  const canManageAdmins = hasAdminPermission(adminSession, 'manage_admins');
+  const canToggleTags = canApproveResults || canManageSeats;
+
+  // Keep active tab valid if permissions change live or on logout
+  useEffect(() => {
+    if (!adminSession) {
+      setActiveTab('control');
+      return;
+    }
+    if (activeTab === 'admins' && !canManageAdmins) {
+      setActiveTab('control');
+    } else if (activeTab === 'danger' && !canResetSystem) {
+      setActiveTab('control');
+    }
+  }, [adminSession, activeTab, canManageAdmins, canResetSystem]);
+
+  // Never keep doctor passwords visible if permission is absent/revoked
+  useEffect(() => {
+    if (!canManageDoctors && showPasswords) {
+      setShowPasswords(false);
+    }
+  }, [canManageDoctors, showPasswords]);
+
+  const handleMainAdminLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError(null);
+    onClearSessionNotice();
     const entered = adminPassInput.trim();
     if (!entered) {
-      setLoginError('يرجى إدخال كلمة مرور الإدارة.');
+      setLoginError('يرجى إدخال كلمة مرور المدير الرئيسي.');
       return;
     }
     setIsVerifyingLogin(true);
     try {
-      const valid = await onVerifyAdminLogin(entered);
-      if (valid) {
-        onAuthenticateAdmin();
+      const res = await onLoginMainAdmin(entered);
+      if (res.ok) {
         setAdminPassInput('');
       } else {
-        setLoginError('كلمة مرور الإدارة غير صحيحة.');
+        setLoginError(res.error ?? 'كلمة مرور المدير الرئيسي غير صحيحة.');
       }
     } catch {
       setLoginError('تعذر التحقق من كلمة مرور الإدارة. حاول مرة أخرى.');
+    } finally {
+      setIsVerifyingLogin(false);
+    }
+  };
+
+  const handleSubAdminLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoginError(null);
+    onClearSessionNotice();
+    if (!subAdminUsername.trim() || !subAdminPassword.trim()) {
+      setLoginError('يرجى إدخال اسم المستخدم وكلمة المرور الخاصة بالمشرف.');
+      return;
+    }
+    setIsVerifyingLogin(true);
+    try {
+      const res = await onLoginSubAdmin(subAdminUsername, subAdminPassword);
+      if (res.ok) {
+        setSubAdminUsername('');
+        setSubAdminPassword('');
+      } else {
+        setLoginError(
+          res.error ?? 'اسم المستخدم أو كلمة المرور الخاصة بالمشرف غير صحيحة.'
+        );
+      }
+    } catch {
+      setLoginError('تعذر التحقق من بيانات المشرف. حاول مرة أخرى.');
     } finally {
       setIsVerifyingLogin(false);
     }
@@ -238,58 +329,170 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     }
   };
 
-  if (!isAdminAuthenticated) {
+  if (!adminSession) {
     return (
       <div className="mx-auto max-w-md px-4 py-12 sm:px-6">
-        <div className="rounded-xl border border-slate-200 bg-white p-6 sm:p-8">
+        <div className="rounded-xl border border-slate-200 bg-white p-6 sm:p-8 space-y-5">
           <div className="border-b border-slate-100 pb-4">
             <p className="text-xs font-medium text-teal-700">دائرة صحة كركوك</p>
             <h1 className="font-display mt-1 text-xl font-bold text-slate-900">
               لوحة تحكم الإدارة واللجنة المركزية
             </h1>
             <p className="mt-1 text-xs text-slate-500">
-              أدخل كلمة مرور الإدارة للوصول إلى إدارة المقاعد والأطباء وكسر التعادل واعتماد النتائج.
+              اختر طريقة الدخول كمدير رئيسي أو كأحد المشرفين المعتمدين للوصول حسب الصلاحيات.
             </p>
           </div>
 
-          <form onSubmit={handleAdminLogin} className="mt-5 space-y-4">
-            <div>
-              <label
-                htmlFor="admin-password"
-                className="block text-xs font-semibold text-slate-700 mb-1.5"
-              >
-                كلمة مرور الإدارة
-              </label>
-              <input
-                id="admin-password"
-                type="password"
-                dir="ltr"
-                value={adminPassInput}
-                onChange={(e) => setAdminPassInput(e.target.value)}
-                placeholder="••••••••"
-                autoComplete="current-password"
-                className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none"
-              />
-            </div>
-
-            {loginError && (
-              <div
-                role="alert"
-                className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-xs font-medium text-red-800"
-              >
-                <AlertTriangle className="h-4 w-4 shrink-0" />
-                <span>{loginError}</span>
-              </div>
-            )}
-
-            <button
-              type="submit"
-              disabled={isVerifyingLogin}
-              className="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+          {adminSessionNotice && (
+            <div
+              role="alert"
+              className="flex items-start justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs font-medium text-amber-950"
             >
-              {isVerifyingLogin ? 'جارٍ التحقق...' : 'دخول لوحة الإدارة'}
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-700 mt-0.5" />
+                <span>{adminSessionNotice}</span>
+              </div>
+              <button
+                type="button"
+                onClick={onClearSessionNotice}
+                className="text-[11px] underline shrink-0"
+              >
+                إغفاء
+              </button>
+            </div>
+          )}
+
+          {/* Dual Login Mode Switcher */}
+          <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-slate-100 p-1">
+            <button
+              type="button"
+              onClick={() => {
+                setLoginMode('main_admin');
+                setLoginError(null);
+              }}
+              className={`rounded-md px-3 py-2 text-xs font-semibold transition-colors ${
+                loginMode === 'main_admin'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              المدير الرئيسي
             </button>
-          </form>
+            <button
+              type="button"
+              onClick={() => {
+                setLoginMode('sub_admin');
+                setLoginError(null);
+              }}
+              className={`rounded-md px-3 py-2 text-xs font-semibold transition-colors ${
+                loginMode === 'sub_admin'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              مشرف / عضو لجنة
+            </button>
+          </div>
+
+          {loginMode === 'main_admin' ? (
+            <form onSubmit={handleMainAdminLogin} className="space-y-4">
+              <div>
+                <label
+                  htmlFor="admin-password"
+                  className="block text-xs font-semibold text-slate-700 mb-1.5"
+                >
+                  كلمة مرور المدير الرئيسي
+                </label>
+                <input
+                  id="admin-password"
+                  type="password"
+                  dir="ltr"
+                  value={adminPassInput}
+                  onChange={(e) => setAdminPassInput(e.target.value)}
+                  placeholder="••••••••"
+                  autoComplete="current-password"
+                  className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none"
+                />
+              </div>
+
+              {loginError && (
+                <div
+                  role="alert"
+                  className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-xs font-medium text-red-800"
+                >
+                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                  <span>{loginError}</span>
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={isVerifyingLogin}
+                className="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+              >
+                {isVerifyingLogin ? 'جارٍ التحقق...' : 'دخول لوحة الإدارة'}
+              </button>
+            </form>
+          ) : (
+            <form onSubmit={handleSubAdminLogin} className="space-y-4">
+              <div>
+                <label
+                  htmlFor="subadmin-username"
+                  className="block text-xs font-semibold text-slate-700 mb-1.5"
+                >
+                  اسم المستخدم للمشرف
+                </label>
+                <input
+                  id="subadmin-username"
+                  type="text"
+                  dir="ltr"
+                  value={subAdminUsername}
+                  onChange={(e) => setSubAdminUsername(e.target.value)}
+                  placeholder="committee_01"
+                  autoComplete="username"
+                  className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2.5 font-mono-tabular text-sm text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="subadmin-password"
+                  className="block text-xs font-semibold text-slate-700 mb-1.5"
+                >
+                  كلمة المرور الخاصة بالمشرف
+                </label>
+                <input
+                  id="subadmin-password"
+                  type="password"
+                  dir="ltr"
+                  value={subAdminPassword}
+                  onChange={(e) => setSubAdminPassword(e.target.value)}
+                  placeholder="••••••••"
+                  autoComplete="current-password"
+                  className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none"
+                />
+              </div>
+
+              {loginError && (
+                <div
+                  role="alert"
+                  className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-xs font-medium text-red-800"
+                >
+                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                  <span>{loginError}</span>
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={isVerifyingLogin}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-teal-800 px-4 py-2.5 text-sm font-semibold text-white hover:bg-teal-900 disabled:opacity-60"
+              >
+                <UserCog className="h-4 w-4" />
+                <span>{isVerifyingLogin ? 'جارٍ التحقق...' : 'دخول بصلاحيات المشرف'}</span>
+              </button>
+            </form>
+          )}
         </div>
       </div>
     );
@@ -400,17 +603,58 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const nextSeq =
     state.doctors.reduce((max, d) => (d.seq > max ? d.seq : max), 0) + 1;
 
+  const tabItems: Array<{ key: AdminTab; label: string }> = [
+    {
+      key: 'control',
+      label:
+        allocation.conflicts.length > 0
+          ? `التحكم وكسر التعادل (${allocation.conflicts.length})`
+          : 'التحكم وكسر التعادل',
+    },
+    { key: 'doctors', label: `الأطباء وكلمات المرور (${state.doctors.length})` },
+    { key: 'specialties', label: `الاختصاصات والمقاعد (${state.specialties.length})` },
+    { key: 'reports', label: `التقارير وسجل التدقيق (${state.auditLogs.length})` },
+    { key: 'testsuite', label: 'فحص النظام الآلي (Test Suite)' },
+    ...(canManageAdmins
+      ? [
+          {
+            key: 'admins' as const,
+            label: `إدارة حسابات وصلاحيات الإدارة (${(state.adminUsers ?? []).length})`,
+          },
+        ]
+      : []),
+    ...(canResetSystem
+      ? [{ key: 'danger' as const, label: 'إعادة الضبط والمسح (منطقة خطرة)' }]
+      : []),
+  ];
+
   return (
     <div className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6">
       {/* Header */}
       <div className="flex flex-col gap-4 border-b border-slate-200 pb-5 sm:flex-row sm:items-center sm:justify-between">
-        <div>
+        <div className="space-y-1.5">
           <p className="text-xs font-medium text-teal-700">
-            شعبة التدريب والتطوير · صلاحيات المشرف العام
+            شعبة التدريب والتطوير · نظام الصلاحيات الإدارية المتدرج
           </p>
-          <h1 className="font-display mt-1 text-2xl font-bold text-slate-900">
-            لوحة تحكم الإدارة الشاملة
-          </h1>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="font-display text-2xl font-bold text-slate-900">
+              لوحة تحكم الإدارة الشاملة
+            </h1>
+            <span
+              data-testid="active-admin-badge"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-teal-300 bg-teal-50 px-2.5 py-1 text-xs font-bold text-teal-950"
+            >
+              <ShieldCheck className="h-3.5 w-3.5 text-teal-700" />
+              <span>{adminSession.displayName}</span>
+              <span className="text-teal-700">·</span>
+              <span className="font-semibold text-teal-800">{adminSession.roleTitle}</span>
+            </span>
+            <span className="rounded-lg border border-slate-200 bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-700">
+              {isMainAdmin
+                ? `كامل الصلاحيات (${ALL_ADMIN_PERMISSIONS.length} / ${ALL_ADMIN_PERMISSIONS.length})`
+                : `الصلاحيات: ${adminSession.permissions.length} / ${ALL_ADMIN_PERMISSIONS.length}`}
+            </span>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
@@ -430,21 +674,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
       {/* Sub-Tabs */}
       <div className="flex items-center gap-1.5 overflow-x-auto rounded-xl border border-slate-200 bg-white p-1.5">
-        {(
-          [
-            [
-              'control',
-              allocation.conflicts.length > 0
-                ? `التحكم وكسر التعادل (${allocation.conflicts.length})`
-                : 'التحكم وكسر التعادل',
-            ],
-            ['doctors', `الأطباء وكلمات المرور (${state.doctors.length})`],
-            ['specialties', `الاختصاصات والمقاعد (${state.specialties.length})`],
-            ['reports', `التقارير وسجل التدقيق (${state.auditLogs.length})`],
-            ['testsuite', 'فحص النظام الآلي (Test Suite)'],
-            ['danger', 'إعادة الضبط والمسح (منطقة خطرة)'],
-          ] as const
-        ).map(([tabKey, label]) => (
+        {tabItems.map(({ key: tabKey, label }) => (
           <button
             key={tabKey}
             type="button"
@@ -454,9 +684,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 ? activeTab === 'danger'
                   ? 'bg-red-700 text-white'
                   : 'text-red-700 hover:bg-red-50 hover:text-red-900'
-                : activeTab === tabKey
-                  ? 'bg-slate-900 text-white'
-                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                : tabKey === 'admins'
+                  ? activeTab === 'admins'
+                    ? 'bg-teal-800 text-white'
+                    : 'text-teal-800 hover:bg-teal-50 hover:text-teal-950'
+                  : activeTab === tabKey
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
             }`}
           >
             {label}
@@ -509,14 +743,19 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               </div>
               <button
                 type="button"
+                disabled={!canApproveResults}
                 onClick={onToggleSubmission}
-                className={`mt-4 w-full rounded-lg px-4 py-2.5 text-xs font-semibold transition-colors ${
+                className={`mt-4 w-full rounded-lg px-4 py-2.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
                   state.settings.submissionOpen
                     ? 'border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
                     : 'bg-teal-700 text-white hover:bg-teal-800'
                 }`}
               >
-                {state.settings.submissionOpen ? 'إغلاق تعديل الرغبات' : 'فتح تعديل الرغبات'}
+                {!canApproveResults
+                  ? 'مقفل — يتطلب صلاحية اعتماد النتائج وفتح/إغلاق التقديم'
+                  : state.settings.submissionOpen
+                    ? 'إغلاق تعديل الرغبات'
+                    : 'فتح تعديل الرغبات'}
               </button>
             </div>
 
@@ -541,18 +780,23 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               <button
                 type="button"
                 onClick={onToggleFinalized}
-                disabled={!state.settings.isFinalized && allocation.conflicts.length > 0}
-                className={`mt-4 w-full rounded-lg px-4 py-2.5 text-xs font-semibold transition-colors disabled:opacity-45 ${
+                disabled={
+                  !canApproveResults ||
+                  (!state.settings.isFinalized && allocation.conflicts.length > 0)
+                }
+                className={`mt-4 w-full rounded-lg px-4 py-2.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
                   state.settings.isFinalized
                     ? 'border border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
                     : 'bg-slate-900 text-white hover:bg-slate-800'
                 }`}
               >
-                {state.settings.isFinalized
-                  ? 'إلغاء الاعتماد النهائي (عودة للمسودة)'
-                  : allocation.conflicts.length > 0
-                    ? 'احسم التعادل أولاً للاعتماد'
-                    : 'الاعتماد النهائي للنتائج'}
+                {!canApproveResults
+                  ? 'مقفل — يتطلب صلاحية اعتماد النتائج'
+                  : state.settings.isFinalized
+                    ? 'إلغاء الاعتماد النهائي (عودة للمسودة)'
+                    : allocation.conflicts.length > 0
+                      ? 'احسم التعادل أولاً للاعتماد'
+                      : 'الاعتماد النهائي للنتائج'}
               </button>
             </div>
 
@@ -568,133 +812,138 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               </div>
               <button
                 type="button"
+                disabled={!canToggleTags}
                 onClick={onToggleShowTags}
-                className="mt-4 w-full rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                className="mt-4 w-full rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
               >
-                {state.settings.showTagsPublicly
-                  ? 'الوسوم ظاهرة — اضغط للإخفاء'
-                  : 'الوسوم مخفية — اضغط للإظهار'}
+                {!canToggleTags
+                  ? 'مقفل — يتطلب صلاحية إدارة المقاعد أو اعتماد النتائج'
+                  : state.settings.showTagsPublicly
+                    ? 'الوسوم ظاهرة — اضغط للإخفاء'
+                    : 'الوسوم مخفية — اضغط للإظهار'}
               </button>
             </div>
           </div>
 
-          {/* Change Admin Password Card */}
-          <section className="rounded-xl border border-slate-200 bg-white p-5">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-              <div className="flex items-center gap-2">
-                <KeyRound className="h-5 w-5 text-teal-700" />
-                <div>
-                  <h2 className="font-display text-base font-bold text-slate-900">
-                    تغيير كلمة مرور الإدارة
-                  </h2>
-                  <p className="text-xs text-slate-500">
-                    يتم حفظ كلمة المرور الجديدة مباشرة في قاعدة بيانات Cloud Firestore مع توثيق
-                    العملية في سجل العمليات دون إظهار نص كلمة المرور.
-                  </p>
+          {/* Change Admin Password Card (Main Admin only) */}
+          {isMainAdmin && (
+            <section className="rounded-xl border border-slate-200 bg-white p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                <div className="flex items-center gap-2">
+                  <KeyRound className="h-5 w-5 text-teal-700" />
+                  <div>
+                    <h2 className="font-display text-base font-bold text-slate-900">
+                      تغيير كلمة مرور الإدارة
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      يتم حفظ كلمة المرور الجديدة مباشرة في قاعدة بيانات Cloud Firestore مع توثيق
+                      العملية في سجل العمليات دون إظهار نص كلمة المرور.
+                    </p>
+                  </div>
                 </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowChangePwds((p) => !p)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-              >
-                {showChangePwds ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                <span>{showChangePwds ? 'إخفاء الحقول' : 'إظهار الحقول'}</span>
-              </button>
-            </div>
-
-            <form onSubmit={handlePasswordChangeSubmit} className="mt-4 space-y-4">
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-                <div>
-                  <label
-                    htmlFor="admin-current-password"
-                    className="block text-xs font-semibold text-slate-700 mb-1.5"
-                  >
-                    كلمة المرور الحالية
-                  </label>
-                  <input
-                    id="admin-current-password"
-                    type={showChangePwds ? 'text' : 'password'}
-                    dir="ltr"
-                    value={currentAdminPwd}
-                    onChange={(e) => setCurrentAdminPwd(e.target.value)}
-                    placeholder="••••••••"
-                    autoComplete="current-password"
-                    className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="admin-new-password"
-                    className="block text-xs font-semibold text-slate-700 mb-1.5"
-                  >
-                    كلمة المرور الجديدة (6 أحرف/أرقام فأكثر)
-                  </label>
-                  <input
-                    id="admin-new-password"
-                    type={showChangePwds ? 'text' : 'password'}
-                    dir="ltr"
-                    value={newAdminPwd}
-                    onChange={(e) => setNewAdminPwd(e.target.value)}
-                    placeholder="••••••••"
-                    autoComplete="new-password"
-                    className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="admin-confirm-password"
-                    className="block text-xs font-semibold text-slate-700 mb-1.5"
-                  >
-                    تأكيد كلمة المرور الجديدة
-                  </label>
-                  <input
-                    id="admin-confirm-password"
-                    type={showChangePwds ? 'text' : 'password'}
-                    dir="ltr"
-                    value={confirmAdminPwd}
-                    onChange={(e) => setConfirmAdminPwd(e.target.value)}
-                    placeholder="••••••••"
-                    autoComplete="new-password"
-                    className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              {pwdChangeNotice && (
-                <div
-                  role={pwdChangeNotice.type === 'error' ? 'alert' : 'status'}
-                  className={`flex items-center gap-2 rounded-lg border p-3 text-xs font-medium ${
-                    pwdChangeNotice.type === 'success'
-                      ? 'border-emerald-300 bg-emerald-50 text-emerald-950'
-                      : 'border-red-200 bg-red-50 text-red-800'
-                  }`}
-                >
-                  {pwdChangeNotice.type === 'success' ? (
-                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
-                  ) : (
-                    <AlertTriangle className="h-4 w-4 shrink-0" />
-                  )}
-                  <span>{pwdChangeNotice.text}</span>
-                </div>
-              )}
-
-              <div className="flex justify-end">
                 <button
-                  type="submit"
-                  disabled={isSavingAdminPwd}
-                  className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-5 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:opacity-50"
+                  type="button"
+                  onClick={() => setShowChangePwds((p) => !p)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                 >
-                  <KeyRound className="h-4 w-4" />
-                  <span>
-                    {isSavingAdminPwd ? 'جارٍ حفظ كلمة المرور...' : 'حفظ كلمة المرور الجديدة'}
-                  </span>
+                  {showChangePwds ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                  <span>{showChangePwds ? 'إخفاء الحقول' : 'إظهار الحقول'}</span>
                 </button>
               </div>
-            </form>
-          </section>
+
+              <form onSubmit={handlePasswordChangeSubmit} className="mt-4 space-y-4">
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                  <div>
+                    <label
+                      htmlFor="admin-current-password"
+                      className="block text-xs font-semibold text-slate-700 mb-1.5"
+                    >
+                      كلمة المرور الحالية
+                    </label>
+                    <input
+                      id="admin-current-password"
+                      type={showChangePwds ? 'text' : 'password'}
+                      dir="ltr"
+                      value={currentAdminPwd}
+                      onChange={(e) => setCurrentAdminPwd(e.target.value)}
+                      placeholder="••••••••"
+                      autoComplete="current-password"
+                      className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="admin-new-password"
+                      className="block text-xs font-semibold text-slate-700 mb-1.5"
+                    >
+                      كلمة المرور الجديدة (6 أحرف/أرقام فأكثر)
+                    </label>
+                    <input
+                      id="admin-new-password"
+                      type={showChangePwds ? 'text' : 'password'}
+                      dir="ltr"
+                      value={newAdminPwd}
+                      onChange={(e) => setNewAdminPwd(e.target.value)}
+                      placeholder="••••••••"
+                      autoComplete="new-password"
+                      className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="admin-confirm-password"
+                      className="block text-xs font-semibold text-slate-700 mb-1.5"
+                    >
+                      تأكيد كلمة المرور الجديدة
+                    </label>
+                    <input
+                      id="admin-confirm-password"
+                      type={showChangePwds ? 'text' : 'password'}
+                      dir="ltr"
+                      value={confirmAdminPwd}
+                      onChange={(e) => setConfirmAdminPwd(e.target.value)}
+                      placeholder="••••••••"
+                      autoComplete="new-password"
+                      className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                {pwdChangeNotice && (
+                  <div
+                    role={pwdChangeNotice.type === 'error' ? 'alert' : 'status'}
+                    className={`flex items-center gap-2 rounded-lg border p-3 text-xs font-medium ${
+                      pwdChangeNotice.type === 'success'
+                        ? 'border-emerald-300 bg-emerald-50 text-emerald-950'
+                        : 'border-red-200 bg-red-50 text-red-800'
+                    }`}
+                  >
+                    {pwdChangeNotice.type === 'success' ? (
+                      <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
+                    ) : (
+                      <AlertTriangle className="h-4 w-4 shrink-0" />
+                    )}
+                    <span>{pwdChangeNotice.text}</span>
+                  </div>
+                )}
+
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={isSavingAdminPwd}
+                    className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-5 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:opacity-50"
+                  >
+                    <KeyRound className="h-4 w-4" />
+                    <span>
+                      {isSavingAdminPwd ? 'جارٍ حفظ كلمة المرور...' : 'حفظ كلمة المرور الجديدة'}
+                    </span>
+                  </button>
+                </div>
+              </form>
+            </section>
+          )}
 
           {/* Tie-Breaker Tool */}
           <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
@@ -714,6 +963,14 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             </div>
 
             <div className="p-5 space-y-5">
+              {!canResolveTies && (
+                <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs font-medium text-slate-700">
+                  <Lock className="h-4 w-4 shrink-0 text-slate-500" />
+                  <span>
+                    وضع القراءة فقط — يتطلب كسر التعادل أو إلغاء الحسم صلاحية: حسم التعادل.
+                  </span>
+                </div>
+              )}
               {allocation.conflicts.length === 0 ? (
                 <div className="flex items-center gap-3 rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
                   <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-700" />
@@ -755,10 +1012,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                         </div>
                         <button
                           type="button"
+                          disabled={!canResolveTies}
                           onClick={() => onResolveTie(conflict.id, orderedIds)}
-                          className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap shrink-0"
+                          className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap shrink-0 disabled:cursor-not-allowed disabled:opacity-45"
                         >
-                          اعتماد الترتيب وكسر التعادل
+                          {canResolveTies ? 'اعتماد الترتيب وكسر التعادل' : 'مقفل (صلاحية حسم التعادل)'}
                         </button>
                       </div>
 
@@ -803,7 +1061,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                               <div className="flex items-center gap-1.5">
                                 <button
                                   type="button"
-                                  disabled={idx === 0}
+                                  disabled={!canResolveTies || idx === 0}
                                   onClick={() =>
                                     moveTiedDoctor(conflict.id, conflict.tiedDoctorIds, idx, -1)
                                   }
@@ -814,7 +1072,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                                 </button>
                                 <button
                                   type="button"
-                                  disabled={idx === orderedIds.length - 1}
+                                  disabled={!canResolveTies || idx === orderedIds.length - 1}
                                   onClick={() =>
                                     moveTiedDoctor(conflict.id, conflict.tiedDoctorIds, idx, 1)
                                   }
@@ -857,8 +1115,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           </span>
                           <button
                             type="button"
+                            disabled={!canResolveTies}
                             onClick={() => onResetTieResolution(cid)}
-                            className="text-red-700 font-semibold hover:underline"
+                            className="text-red-700 font-semibold hover:underline disabled:cursor-not-allowed disabled:opacity-45"
                           >
                             إلغاء الحسم
                           </button>
@@ -887,7 +1146,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             <div className="flex flex-wrap gap-3">
               <button
                 type="button"
-                disabled={isSyncingDoctors}
+                disabled={!canManageDoctors || isSyncingDoctors}
                 onClick={async () => {
                   setIsSyncingDoctors(true);
                   try {
@@ -908,7 +1167,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     setIsSyncingDoctors(false);
                   }
                 }}
-                className="inline-flex items-center gap-2 rounded-lg bg-teal-800 px-4 py-2.5 text-xs font-semibold text-white hover:bg-teal-900 disabled:opacity-50"
+                className="inline-flex items-center gap-2 rounded-lg bg-teal-800 px-4 py-2.5 text-xs font-semibold text-white hover:bg-teal-900 disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <RefreshCw className={`h-4 w-4 ${isSyncingDoctors ? 'animate-spin' : ''}`} />
                 <span>
@@ -918,7 +1177,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
               <button
                 type="button"
-                disabled={isSeedingCloud}
+                disabled={!canManageDoctors || isSeedingCloud}
                 onClick={async () => {
                   setIsSeedingCloud(true);
                   try {
@@ -939,7 +1198,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     setIsSeedingCloud(false);
                   }
                 }}
-                className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <CloudUpload className="h-4 w-4" />
                 <span>
@@ -951,8 +1210,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
               <button
                 type="button"
+                disabled={!canManageDoctors}
                 onClick={() => setIsJsonModalOpen(true)}
-                className="inline-flex items-center gap-2 rounded-lg bg-teal-700 px-4 py-2.5 text-xs font-semibold text-white hover:bg-teal-800"
+                className="inline-flex items-center gap-2 rounded-lg bg-teal-700 px-4 py-2.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <FileJson className="h-4 w-4" />
                 <span>لصق / استيراد مصفوفة أطباء (JSON)</span>
@@ -960,8 +1220,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
               <button
                 type="button"
+                disabled={!canManageDoctors}
                 onClick={() => excelInputRef.current?.click()}
-                className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <FileSpreadsheet className="h-4 w-4 text-emerald-700" />
                 <span>استيراد أطباء من Excel (.xlsx)</span>
@@ -985,8 +1246,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
               <button
                 type="button"
+                disabled={!canResetSystem}
                 onClick={() => jsonBackupInputRef.current?.click()}
-                className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <Upload className="h-4 w-4 text-slate-600" />
                 <span>استعادة نسخة النظام (JSON)</span>
@@ -999,42 +1261,49 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 className="hidden"
               />
 
-              {!confirmReset ? (
-                <button
-                  type="button"
-                  onClick={() => setConfirmReset(true)}
-                  className="inline-flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-semibold text-red-800 hover:bg-red-100"
-                >
-                  <RotateCcw className="h-4 w-4" />
-                  <span>إعادة ضبط البيانات الافتراضية</span>
-                </button>
-              ) : (
-                <div className="inline-flex items-center gap-2 rounded-lg border border-red-300 bg-red-50 px-3 py-1.5">
-                  <span className="text-xs font-semibold text-red-900">تأكيد الاستعادة؟</span>
+              {canResetSystem &&
+                (!confirmReset ? (
                   <button
                     type="button"
-                    onClick={() => {
-                      onResetToDefaults();
-                      setConfirmReset(false);
-                      setStatusNotice({
-                        type: 'success',
-                        text: 'تمت استعادة البيانات الأساسية الافتراضية (32 اختصاصاً و143 طبيباً).',
-                      });
-                    }}
-                    className="rounded bg-red-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-800"
+                    onClick={() => setConfirmReset(true)}
+                    className="inline-flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-semibold text-red-800 hover:bg-red-100"
                   >
-                    نعم، أعد الضبط
+                    <RotateCcw className="h-4 w-4" />
+                    <span>إعادة ضبط البيانات الافتراضية</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmReset(false)}
-                    className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700"
-                  >
-                    إلغاء
-                  </button>
-                </div>
-              )}
+                ) : (
+                  <div className="inline-flex items-center gap-2 rounded-lg border border-red-300 bg-red-50 px-3 py-1.5">
+                    <span className="text-xs font-semibold text-red-900">تأكيد الاستعادة؟</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onResetToDefaults();
+                        setConfirmReset(false);
+                        setStatusNotice({
+                          type: 'success',
+                          text: 'تمت استعادة البيانات الأساسية الافتراضية (32 اختصاصاً و143 طبيباً).',
+                        });
+                      }}
+                      className="rounded bg-red-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-800"
+                    >
+                      نعم، أعد الضبط
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmReset(false)}
+                      className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700"
+                    >
+                      إلغاء
+                    </button>
+                  </div>
+                ))}
             </div>
+            {(!canManageDoctors || !canResetSystem) && (
+              <p className="text-[11px] font-medium text-slate-500">
+                ملاحظة: بعض أزرار الاستيراد أو الاستعادة مقفلة لعدم توفر صلاحية إدارة الأطباء أو
+                إعادة الضبط لحسابك.
+              </p>
+            )}
           </section>
         </div>
       )}
@@ -1042,6 +1311,16 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       {/* TAB 2: Doctors & Passwords */}
       {activeTab === 'doctors' && (
         <div className="space-y-4">
+          {!canManageDoctors && (
+            <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs font-medium text-amber-950">
+              <Lock className="h-4 w-4 shrink-0 text-amber-700" />
+              <span>
+                وضع القراءة فقط — لا تملك صلاحية تعديل الأطباء أو عرض وتوليد وتصدير كلمات
+                المرور (الصلاحية المطلوبة: إدارة الأطباء وكلمات المرور).
+              </span>
+            </div>
+          )}
+
           <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 lg:flex-row lg:items-center lg:justify-between">
             <div className="flex flex-wrap items-center gap-3 flex-1">
               <div className="relative flex-1 min-w-[220px] max-w-sm">
@@ -1093,8 +1372,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
+                disabled={!canManageDoctors}
                 onClick={() => setShowPasswords((p) => !p)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
               >
                 {showPasswords ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                 <span>{showPasswords ? 'إخفاء كلمات المرور' : 'إظهار كلمات المرور'}</span>
@@ -1103,8 +1383,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               {!confirmRegenPass ? (
                 <button
                   type="button"
+                  disabled={!canManageDoctors}
                   onClick={() => setConfirmRegenPass(true)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   <KeyRound className="h-3.5 w-3.5 text-amber-700" />
                   <span>توليد كلمات مرور للجميع</span>
@@ -1139,8 +1420,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
               <button
                 type="button"
+                disabled={!canManageDoctors}
                 onClick={() => exportCredentialsExcel(state.doctors)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-800"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <FileSpreadsheet className="h-3.5 w-3.5" />
                 <span>تصدير الحسابات Excel (.xlsx)</span>
@@ -1148,11 +1430,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
               <button
                 type="button"
+                disabled={!canManageDoctors}
                 onClick={() => {
                   setEditingDoctor(null);
                   setIsEditModalOpen(true);
                 }}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <Plus className="h-3.5 w-3.5" />
                 <span>إضافة طبيب</span>
@@ -1196,7 +1479,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           {doc.username}
                         </td>
                         <td dir="ltr" className="px-3 py-2.5 font-mono-tabular text-right text-slate-800">
-                          {showPasswords ? doc.password : '••••••••'}
+                          {canManageDoctors && showPasswords ? doc.password : '••••••••'}
                         </td>
                         <td className="px-3 py-2.5">
                           {alloc?.status === 'accepted' ? (
@@ -1213,20 +1496,22 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           <div className="flex items-center gap-1">
                             <button
                               type="button"
+                              disabled={!canManageDoctors}
                               onClick={() => {
                                 setEditingDoctor(doc);
                                 setIsEditModalOpen(true);
                               }}
                               aria-label={`تعديل ${doc.fullName}`}
-                              className="rounded border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                              className="rounded border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-35"
                             >
                               <Edit3 className="h-3.5 w-3.5" />
                             </button>
                             <button
                               type="button"
+                              disabled={!canManageDoctors}
                               onClick={() => onDeleteDoctor(doc.id)}
                               aria-label={`حذف ${doc.fullName}`}
-                              className="rounded border border-slate-200 p-1.5 text-red-600 hover:bg-red-50"
+                              className="rounded border border-slate-200 p-1.5 text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-35"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </button>
@@ -1294,6 +1579,16 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       {/* TAB 3: Specialties & Seats */}
       {activeTab === 'specialties' && (
         <div className="space-y-4">
+          {!canManageSeats && (
+            <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs font-medium text-amber-950">
+              <Lock className="h-4 w-4 shrink-0 text-amber-700" />
+              <span>
+                وضع القراءة فقط — يتطلب تعديل عدد المقاعد أو الوسوم صلاحية: إدارة المقاعد
+                والاختصاصات.
+              </span>
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-5 py-4">
             <div>
               <h2 className="font-display text-base font-bold text-slate-900">
@@ -1345,31 +1640,33 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           <div className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
-                              disabled={spec.seats <= 0}
+                              disabled={!canManageSeats || spec.seats <= 0}
                               onClick={() =>
                                 onUpdateSpecialtySeats(spec.id, Math.max(0, spec.seats - 1))
                               }
                               aria-label={`إنقاص مقاعد ${spec.name}`}
-                              className="rounded border border-slate-300 bg-white p-1.5 text-slate-700 hover:bg-slate-100 disabled:opacity-35"
+                              className="rounded border border-slate-300 bg-white p-1.5 text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-35"
                             >
                               <Minus className="h-3.5 w-3.5" />
                             </button>
                             <input
                               type="number"
                               min={0}
+                              disabled={!canManageSeats}
                               aria-label={`عدد مقاعد ${spec.name}`}
                               value={spec.seats}
                               onChange={(e) => {
                                 const val = Math.max(0, Math.floor(Number(e.target.value) || 0));
                                 onUpdateSpecialtySeats(spec.id, val);
                               }}
-                              className="w-16 rounded border border-slate-300 px-2 py-1 text-center font-mono-tabular text-xs font-bold text-slate-900"
+                              className="w-16 rounded border border-slate-300 px-2 py-1 text-center font-mono-tabular text-xs font-bold text-slate-900 disabled:bg-slate-100 disabled:text-slate-500"
                             />
                             <button
                               type="button"
+                              disabled={!canManageSeats}
                               onClick={() => onUpdateSpecialtySeats(spec.id, spec.seats + 1)}
                               aria-label={`زيادة مقاعد ${spec.name}`}
-                              className="rounded border border-slate-300 bg-white p-1.5 text-slate-700 hover:bg-slate-100"
+                              className="rounded border border-slate-300 bg-white p-1.5 text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-35"
                             >
                               <Plus className="h-3.5 w-3.5" />
                             </button>
@@ -1393,8 +1690,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                                 <button
                                   key={tag}
                                   type="button"
+                                  disabled={!canManageSeats}
                                   onClick={() => onToggleSpecialtyTag(spec.id, tag)}
-                                  className={`rounded border px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                                  className={`rounded border px-2 py-0.5 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
                                     active
                                       ? st.className
                                       : 'border-slate-200 bg-white text-slate-400 hover:text-slate-700'
@@ -1472,100 +1770,117 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               </div>
               <button
                 type="button"
+                disabled={!canManageDoctors}
                 onClick={() => exportCredentialsExcel(state.doctors)}
-                className="mt-4 inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                className="mt-4 inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <FileSpreadsheet className="h-4 w-4 text-emerald-700" />
-                <span>تصدير الحسابات (.xlsx)</span>
+                <span>
+                  {canManageDoctors
+                    ? 'تصدير الحسابات (.xlsx)'
+                    : 'مقفل — يتطلب صلاحية إدارة الأطباء'}
+                </span>
               </button>
             </div>
           </div>
 
           {/* Audit Logs */}
-          <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-            <div className="flex flex-col gap-3 border-b border-slate-200 p-4 sm:flex-row sm:items-center sm:justify-between">
-              <div>
-                <h2 className="font-display text-base font-bold text-slate-900">
-                  سجل التدقيق والحركات (Audit Logs)
-                </h2>
-                <p className="text-xs text-slate-500">
-                  توثيق زمني لجميع تعديلات الأطباء وحركات الإدارة.
-                </p>
-              </div>
+          {!canViewAuditLogs ? (
+            <section className="rounded-xl border border-slate-200 bg-white p-8 text-center space-y-2">
+              <Lock className="mx-auto h-6 w-6 text-slate-400" />
+              <h2 className="font-display text-base font-bold text-slate-900">
+                سجل التدقيق والحركات (Audit Logs) محجوب
+              </h2>
+              <p className="text-xs text-slate-600">
+                لا يملك حسابك الإداري صلاحية الاطلاع على سجل العمليات والرقابة.
+              </p>
+            </section>
+          ) : (
+            <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+              <div className="flex flex-col gap-3 border-b border-slate-200 p-4 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <h2 className="font-display text-base font-bold text-slate-900">
+                    سجل التدقيق والحركات (Audit Logs)
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    توثيق زمني لجميع تعديلات الأطباء وحركات الإدارة.
+                  </p>
+                </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  type="search"
-                  value={logSearch}
-                  onChange={(e) => setLogSearch(e.target.value)}
-                  placeholder="بحث في السجل..."
-                  className="rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs focus:border-teal-700 focus:bg-white focus:outline-none"
-                />
-                <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
-                  {(
-                    [
-                      ['all', 'الكل'],
-                      ['admin', 'الإدارة'],
-                      ['doctor', 'الأطباء'],
-                      ['system', 'النظام'],
-                    ] as const
-                  ).map(([rk, lbl]) => (
-                    <button
-                      key={rk}
-                      type="button"
-                      onClick={() => setLogRoleFilter(rk)}
-                      className={`rounded px-2.5 py-1 text-xs font-medium ${
-                        logRoleFilter === rk
-                          ? 'bg-white text-slate-900 shadow-sm'
-                          : 'text-slate-600'
-                      }`}
-                    >
-                      {lbl}
-                    </button>
-                  ))}
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="search"
+                    value={logSearch}
+                    onChange={(e) => setLogSearch(e.target.value)}
+                    placeholder="بحث في السجل..."
+                    className="rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs focus:border-teal-700 focus:bg-white focus:outline-none"
+                  />
+                  <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+                    {(
+                      [
+                        ['all', 'الكل'],
+                        ['admin', 'الإدارة'],
+                        ['doctor', 'الأطباء'],
+                        ['system', 'النظام'],
+                      ] as const
+                    ).map(([rk, lbl]) => (
+                      <button
+                        key={rk}
+                        type="button"
+                        onClick={() => setLogRoleFilter(rk)}
+                        className={`rounded px-2.5 py-1 text-xs font-medium ${
+                          logRoleFilter === rk
+                            ? 'bg-white text-slate-900 shadow-sm'
+                            : 'text-slate-600'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
-            </div>
 
-            <div className="overflow-x-auto max-h-[520px] overflow-y-auto">
-              <table className="w-full text-right text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
-                    <th className="px-4 py-2.5 font-semibold w-44">التاريخ والوقت</th>
-                    <th className="px-4 py-2.5 font-semibold w-28">الجهة</th>
-                    <th className="px-4 py-2.5 font-semibold w-44">المنفّذ</th>
-                    <th className="px-4 py-2.5 font-semibold">التفاصيل</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {filteredLogs.map((log) => (
-                    <tr key={log.id} className="hover:bg-slate-50">
-                      <td className="px-4 py-2.5 font-mono-tabular text-slate-500">
-                        {new Date(log.timestamp).toLocaleString('ar-IQ', {
-                          year: 'numeric',
-                          month: '2-digit',
-                          day: '2-digit',
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
-                      </td>
-                      <td className="px-4 py-2.5 font-semibold text-slate-700">
-                        {log.actorRole === 'admin'
-                          ? 'الإدارة'
-                          : log.actorRole === 'doctor'
-                            ? 'طبيب'
-                            : 'النظام'}
-                      </td>
-                      <td className="px-4 py-2.5 font-medium text-slate-900">
-                        {log.actorName}
-                      </td>
-                      <td className="px-4 py-2.5 text-slate-700">{log.summary}</td>
+              <div className="overflow-x-auto max-h-[520px] overflow-y-auto">
+                <table className="w-full text-right text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                      <th className="px-4 py-2.5 font-semibold w-44">التاريخ والوقت</th>
+                      <th className="px-4 py-2.5 font-semibold w-28">الجهة</th>
+                      <th className="px-4 py-2.5 font-semibold w-44">المنفّذ</th>
+                      <th className="px-4 py-2.5 font-semibold">التفاصيل</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredLogs.map((log) => (
+                      <tr key={log.id} className="hover:bg-slate-50">
+                        <td className="px-4 py-2.5 font-mono-tabular text-slate-500">
+                          {new Date(log.timestamp).toLocaleString('ar-IQ', {
+                            year: 'numeric',
+                            month: '2-digit',
+                            day: '2-digit',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </td>
+                        <td className="px-4 py-2.5 font-semibold text-slate-700">
+                          {log.actorRole === 'admin'
+                            ? 'الإدارة'
+                            : log.actorRole === 'doctor'
+                              ? 'طبيب'
+                              : 'النظام'}
+                        </td>
+                        <td className="px-4 py-2.5 font-medium text-slate-900">
+                          {log.actorName}
+                        </td>
+                        <td className="px-4 py-2.5 text-slate-700">{log.summary}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
         </div>
       )}
 
@@ -1579,10 +1894,21 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         />
       )}
 
-      {activeTab === 'danger' && (
+      {activeTab === 'admins' && canManageAdmins && (
+        <AdminUsersPanel
+          adminUsers={state.adminUsers ?? []}
+          currentSession={adminSession}
+          onSaveAdminUser={onSaveAdminUser}
+          onToggleAdminUserStatus={onToggleAdminUserStatus}
+          onDeleteAdminUser={onDeleteAdminUser}
+          onNotice={setStatusNotice}
+        />
+      )}
+
+      {activeTab === 'danger' && canResetSystem && (
         <DangerZonePanel
           state={state}
-          onVerifyAdminPassword={onVerifyAdminLogin}
+          onVerifyAdminPassword={onVerifyAdminPasswordForAction}
           onExecuteDangerReset={onExecuteDangerReset}
           onNotice={setStatusNotice}
         />

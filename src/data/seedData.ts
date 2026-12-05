@@ -257,6 +257,7 @@ export function createInitialSystemState(): SystemState {
       adminPassword: 'admin',
       finalizedAt: null,
     },
+    adminUsers: [],
     auditLogs: [...INITIAL_AUDIT_LOGS],
   };
 }

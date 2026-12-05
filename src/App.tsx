@@ -14,6 +14,7 @@ import {
   executeDangerResetInCloud,
   replaceAllDoctorsInCloud,
   replaceFullStateInCloud,
+  saveAdminUsersInCloud,
   saveDoctorInCloud,
   saveDoctorPreferencesInCloud,
   SeedCloudResult,
@@ -24,14 +25,26 @@ import {
   updateSpecialtyInCloud,
   updateSystemConfigInCloud,
   verifyAdminPasswordFromFirestore,
+  verifySubAdminLoginFromFirestore,
 } from './services/firestoreService';
 import {
+  AdminSession,
+  AdminUser,
   AuditActorRole,
   AuditLogEntry,
   Doctor,
   SpecialtyTag,
   SystemState,
 } from './types/allocation';
+import {
+  AdminUserDraftInput,
+  createMainAdminSession,
+  formatAdminActorName,
+  hasAdminPermission,
+  isMainAdminSession,
+  syncAdminSessionWithUsers,
+  validateAdminUserDraft,
+} from './utils/adminRbac';
 import { generateUniquePassword } from './utils/importExport';
 import {
   applyDangerResetToState,
@@ -73,7 +86,10 @@ export default function App() {
 
   const [activeSection, setActiveSection] = useState<AppSection>('public');
   const [loggedInDoctorId, setLoggedInDoctorId] = useState<string | null>(null);
-  const [isAdminAuthenticated, setIsAdminAuthenticated] = useState<boolean>(false);
+  const [adminSession, setAdminSession] = useState<AdminSession | null>(null);
+  const adminSessionRef = useRef<AdminSession | null>(adminSession);
+  adminSessionRef.current = adminSession;
+  const [adminSessionNotice, setAdminSessionNotice] = useState<string | null>(null);
   const [isPrintOpen, setIsPrintOpen] = useState<boolean>(false);
 
   // Persist locally as offline/fast-boot cache whenever state changes
@@ -134,9 +150,9 @@ export default function App() {
         if (!isMounted) return;
         setState((prev) => ({ ...prev, specialties }));
       },
-      onSystemConfigSnapshot: (settings, tieResolutions) => {
+      onSystemConfigSnapshot: (settings, tieResolutions, adminUsers) => {
         if (!isMounted) return;
-        setState((prev) => ({ ...prev, settings, tieResolutions }));
+        setState((prev) => ({ ...prev, settings, tieResolutions, adminUsers }));
       },
       onAuditLogsSnapshot: (auditLogs) => {
         if (!isMounted) return;
@@ -168,6 +184,17 @@ export default function App() {
       window.removeEventListener('offline', handleOffline);
     };
   }, []);
+
+  // Keep active sub-admin session synced live with Firestore adminUsers changes
+  useEffect(() => {
+    setAdminSession((curr) => {
+      const synced = syncAdminSessionWithUsers(curr, state.adminUsers ?? []);
+      if (synced.notice) {
+        setAdminSessionNotice(synced.notice);
+      }
+      return synced.session;
+    });
+  }, [state.adminUsers]);
 
   const syncWithCloud = (promise: Promise<unknown>) => {
     void promise
@@ -222,12 +249,13 @@ export default function App() {
   };
 
   const handleToggleSubmission = () => {
+    if (!hasAdminPermission(adminSessionRef.current, 'approve_results')) return;
     const prev = stateRef.current;
     const nextOpen = !prev.settings.submissionOpen;
     const nextSettings = { ...prev.settings, submissionOpen: nextOpen };
     const log = makeLog(
       'admin',
-      'المشرف العام',
+      formatAdminActorName(adminSessionRef.current),
       'SUBMISSION_TOGGLED',
       nextOpen
         ? 'فتح نافذة تعديل الرغبات للأطباء.'
@@ -240,10 +268,18 @@ export default function App() {
       auditLogs: [log, ...curr.auditLogs],
     }));
 
-    syncWithCloud(updateSystemConfigInCloud(nextSettings, prev.tieResolutions, log));
+    syncWithCloud(
+      updateSystemConfigInCloud(
+        nextSettings,
+        prev.tieResolutions,
+        prev.adminUsers ?? [],
+        log
+      )
+    );
   };
 
   const handleToggleFinalized = () => {
+    if (!hasAdminPermission(adminSessionRef.current, 'approve_results')) return;
     const prev = stateRef.current;
     const nextFinalized = !prev.settings.isFinalized;
     const nextSettings = {
@@ -254,7 +290,7 @@ export default function App() {
     };
     const log = makeLog(
       'admin',
-      'المشرف العام',
+      formatAdminActorName(adminSessionRef.current),
       'FINALIZED_TOGGLED',
       nextFinalized
         ? 'الاعتماد النهائي لنتائج التوزيع الإلكتروني وإيقاف التعديلات.'
@@ -267,16 +303,29 @@ export default function App() {
       auditLogs: [log, ...curr.auditLogs],
     }));
 
-    syncWithCloud(updateSystemConfigInCloud(nextSettings, prev.tieResolutions, log));
+    syncWithCloud(
+      updateSystemConfigInCloud(
+        nextSettings,
+        prev.tieResolutions,
+        prev.adminUsers ?? [],
+        log
+      )
+    );
   };
 
   const handleToggleShowTags = () => {
+    if (
+      !hasAdminPermission(adminSessionRef.current, 'approve_results') &&
+      !hasAdminPermission(adminSessionRef.current, 'manage_seats')
+    ) {
+      return;
+    }
     const prev = stateRef.current;
     const nextShow = !prev.settings.showTagsPublicly;
     const nextSettings = { ...prev.settings, showTagsPublicly: nextShow };
     const log = makeLog(
       'admin',
-      'المشرف العام',
+      formatAdminActorName(adminSessionRef.current),
       'TAGS_UPDATED',
       nextShow
         ? 'إظهار وسوم الاختصاصات في الواجهة العامة.'
@@ -289,10 +338,18 @@ export default function App() {
       auditLogs: [log, ...curr.auditLogs],
     }));
 
-    syncWithCloud(updateSystemConfigInCloud(nextSettings, prev.tieResolutions, log));
+    syncWithCloud(
+      updateSystemConfigInCloud(
+        nextSettings,
+        prev.tieResolutions,
+        prev.adminUsers ?? [],
+        log
+      )
+    );
   };
 
   const handleResolveTie = (conflictId: string, orderedDoctorIds: string[]) => {
+    if (!hasAdminPermission(adminSessionRef.current, 'resolve_ties')) return;
     const prev = stateRef.current;
     const [gpaKey, specId] = conflictId.split('__');
     const specName = prev.specialties.find((s) => s.id === specId)?.name ?? specId;
@@ -303,7 +360,7 @@ export default function App() {
     };
     const log = makeLog(
       'admin',
-      'المشرف العام',
+      formatAdminActorName(adminSessionRef.current),
       'TIE_RESOLVED',
       `حسم التعادل اليدوي لاختصاص ${specName} (معدل ${gpaKey}) بمنح الأولوية لـ ${winnerDoc?.fullName ?? orderedDoctorIds[0]}.`
     );
@@ -314,16 +371,24 @@ export default function App() {
       auditLogs: [log, ...curr.auditLogs],
     }));
 
-    syncWithCloud(updateSystemConfigInCloud(prev.settings, nextTieResolutions, log));
+    syncWithCloud(
+      updateSystemConfigInCloud(
+        prev.settings,
+        nextTieResolutions,
+        prev.adminUsers ?? [],
+        log
+      )
+    );
   };
 
   const handleResetTieResolution = (conflictId: string) => {
+    if (!hasAdminPermission(adminSessionRef.current, 'resolve_ties')) return;
     const prev = stateRef.current;
     const nextTieResolutions = { ...prev.tieResolutions };
     delete nextTieResolutions[conflictId];
     const log = makeLog(
       'admin',
-      'المشرف العام',
+      formatAdminActorName(adminSessionRef.current),
       'TIE_RESET',
       `إلغاء قرار كسر التعادل اليدوي (${conflictId}).`
     );
@@ -334,17 +399,25 @@ export default function App() {
       auditLogs: [log, ...curr.auditLogs],
     }));
 
-    syncWithCloud(updateSystemConfigInCloud(prev.settings, nextTieResolutions, log));
+    syncWithCloud(
+      updateSystemConfigInCloud(
+        prev.settings,
+        nextTieResolutions,
+        prev.adminUsers ?? [],
+        log
+      )
+    );
   };
 
   const handleUpdateSpecialtySeats = (specId: string, seats: number) => {
+    if (!hasAdminPermission(adminSessionRef.current, 'manage_seats')) return;
     const prev = stateRef.current;
     const target = prev.specialties.find((s) => s.id === specId);
     if (!target || target.seats === seats) return;
     const updatedSpec = { ...target, seats };
     const log = makeLog(
       'admin',
-      'المشرف العام',
+      formatAdminActorName(adminSessionRef.current),
       'SEATS_UPDATED',
       `تعديل مقاعد اختصاص ${target.name} من ${target.seats} إلى ${seats}.`
     );
@@ -359,6 +432,7 @@ export default function App() {
   };
 
   const handleToggleSpecialtyTag = (specId: string, tag: SpecialtyTag) => {
+    if (!hasAdminPermission(adminSessionRef.current, 'manage_seats')) return;
     const prev = stateRef.current;
     const target = prev.specialties.find((s) => s.id === specId);
     if (!target) return;
@@ -369,7 +443,7 @@ export default function App() {
     const updatedSpec = { ...target, tags: nextTags };
     const log = makeLog(
       'admin',
-      'المشرف العام',
+      formatAdminActorName(adminSessionRef.current),
       'TAGS_UPDATED',
       `${exists ? 'إزالة' : 'إضافة'} وسم (${tag}) لاختصاص ${target.name}.`
     );
@@ -384,6 +458,7 @@ export default function App() {
   };
 
   const handleGenerateAllPasswords = () => {
+    if (!hasAdminPermission(adminSessionRef.current, 'manage_doctors')) return;
     const prev = stateRef.current;
     const nextDoctors = prev.doctors.map((d, idx) => ({
       ...d,
@@ -391,7 +466,7 @@ export default function App() {
     }));
     const log = makeLog(
       'admin',
-      'المشرف العام',
+      formatAdminActorName(adminSessionRef.current),
       'PASSWORDS_GENERATED',
       `توليد كلمات مرور فردية جديدة لجميع الأطباء (${prev.doctors.length} طبيباً).`
     );
@@ -406,9 +481,10 @@ export default function App() {
   };
 
   const handleSaveDoctor = (doctor: Doctor, isNew: boolean) => {
+    if (!hasAdminPermission(adminSessionRef.current, 'manage_doctors')) return;
     const log = makeLog(
       'admin',
-      'المشرف العام',
+      formatAdminActorName(adminSessionRef.current),
       'DOCTOR_SAVED',
       `${isNew ? 'إضافة طبيب جديد' : 'تعديل بيانات الطبيب'}: ${doctor.fullName} (المعدل ${Number(doctor.gpa.toFixed(5))}).`
     );
@@ -425,11 +501,12 @@ export default function App() {
   };
 
   const handleDeleteDoctor = (doctorId: string) => {
+    if (!hasAdminPermission(adminSessionRef.current, 'manage_doctors')) return;
     const prev = stateRef.current;
     const target = prev.doctors.find((d) => d.id === doctorId);
     const log = makeLog(
       'admin',
-      'المشرف العام',
+      formatAdminActorName(adminSessionRef.current),
       'DOCTOR_SAVED',
       `حذف سجل الطبيب: ${target?.fullName ?? doctorId}.`
     );
@@ -448,10 +525,11 @@ export default function App() {
   };
 
   const handleImportDoctorsList = (doctors: Doctor[], sourceLabel: string) => {
+    if (!hasAdminPermission(adminSessionRef.current, 'manage_doctors')) return;
     const prev = stateRef.current;
     const log = makeLog(
       'admin',
-      'المشرف العام',
+      formatAdminActorName(adminSessionRef.current),
       'DATA_IMPORTED',
       `استيراد ${doctors.length} طبيباً من ${sourceLabel} وإعادة تشغيل التوزيع العام.`
     );
@@ -464,31 +542,57 @@ export default function App() {
     }));
     setLoggedInDoctorId(null);
 
-    syncWithCloud(replaceAllDoctorsInCloud(doctors, prev.settings, {}, log));
+    syncWithCloud(
+      replaceAllDoctorsInCloud(
+        doctors,
+        prev.settings,
+        {},
+        prev.adminUsers ?? [],
+        log
+      )
+    );
   };
 
   const handleRestoreFullState = (newState: SystemState) => {
+    if (!hasAdminPermission(adminSessionRef.current, 'reset_system')) return;
+    const prev = stateRef.current;
+    const normalizedNewState: SystemState = {
+      ...newState,
+      adminUsers:
+        Array.isArray(newState.adminUsers) && newState.adminUsers.length > 0
+          ? newState.adminUsers
+          : prev.adminUsers ?? [],
+    };
     const log = makeLog(
       'admin',
-      'المشرف العام',
+      formatAdminActorName(adminSessionRef.current),
       'DATA_IMPORTED',
-      `استعادة نسخة احتياطية كاملة (${newState.doctors.length} طبيباً، ${newState.specialties.length} اختصاصاً).`
+      `استعادة نسخة احتياطية كاملة (${normalizedNewState.doctors.length} طبيباً، ${normalizedNewState.specialties.length} اختصاصاً).`
     );
 
     setState({
-      ...newState,
-      auditLogs: [log, ...newState.auditLogs],
+      ...normalizedNewState,
+      auditLogs: [log, ...normalizedNewState.auditLogs],
     });
     setLoggedInDoctorId(null);
 
-    syncWithCloud(replaceFullStateInCloud(newState, log));
+    syncWithCloud(replaceFullStateInCloud(normalizedNewState, log));
   };
 
   const handleResetToDefaults = () => {
-    const fresh = createInitialSystemState();
+    if (!hasAdminPermission(adminSessionRef.current, 'reset_system')) return;
+    const prev = stateRef.current;
+    const fresh: SystemState = {
+      ...createInitialSystemState(),
+      adminUsers: prev.adminUsers ?? [],
+      settings: {
+        ...createInitialSystemState().settings,
+        adminPassword: prev.settings.adminPassword,
+      },
+    };
     const log = makeLog(
       'admin',
-      'المشرف العام',
+      formatAdminActorName(adminSessionRef.current),
       'SYSTEM_RESET',
       'إعادة تعيين جميع بيانات النظام إلى الوضع الأساسي الافتراضي.'
     );
@@ -503,10 +607,13 @@ export default function App() {
   };
 
   const handleSeedCloudDatabase = async (): Promise<SeedCloudResult> => {
+    if (!hasAdminPermission(adminSessionRef.current, 'manage_doctors')) {
+      throw new Error('يتطلب هذا الإجراء صلاحية إدارة الأطباء.');
+    }
     try {
       const result = await seedInitialDataToFirestore({
         onlyIfCompletelyEmpty: false,
-        actorName: 'المشرف العام',
+        actorName: formatAdminActorName(adminSessionRef.current),
       });
       setCloudStatus('connected');
       setCloudStatusDetail('متصل لحظياً بقاعدة بيانات Cloud Firestore');
@@ -521,10 +628,13 @@ export default function App() {
   };
 
   const handleSyncMissingDoctors = async (): Promise<SyncMissingDoctorsResult> => {
+    if (!hasAdminPermission(adminSessionRef.current, 'manage_doctors')) {
+      throw new Error('يتطلب هذا الإجراء صلاحية إدارة الأطباء.');
+    }
     try {
       const result = await syncMissingSeedDoctorsToFirestore({
         actorRole: 'admin',
-        actorName: 'المشرف العام',
+        actorName: formatAdminActorName(adminSessionRef.current),
       });
       setCloudStatus('connected');
       setCloudStatusDetail('متصل لحظياً بقاعدة بيانات Cloud Firestore');
@@ -538,7 +648,9 @@ export default function App() {
     }
   };
 
-  const handleVerifyAdminLogin = async (enteredPassword: string): Promise<boolean> => {
+  const handleLoginMainAdmin = async (
+    enteredPassword: string
+  ): Promise<{ ok: boolean; error?: string }> => {
     const result = await verifyAdminPasswordFromFirestore(
       enteredPassword,
       stateRef.current.settings.adminPassword
@@ -556,13 +668,219 @@ export default function App() {
         }));
       }
     }
+    if (!result.valid) {
+      return { ok: false, error: 'كلمة مرور المدير الرئيسي غير صحيحة.' };
+    }
+    setAdminSessionNotice(null);
+    setAdminSession(createMainAdminSession());
+    return { ok: true };
+  };
+
+  const handleLoginSubAdmin = async (
+    username: string,
+    password: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const result = await verifySubAdminLoginFromFirestore(
+      username,
+      password,
+      stateRef.current.adminUsers ?? []
+    );
+    if (result.source === 'firestore') {
+      setCloudStatus('connected');
+      setCloudStatusDetail('متصل لحظياً بقاعدة بيانات Cloud Firestore');
+      if (result.adminUsers) {
+        const fetchedUsers = result.adminUsers;
+        setState((curr) => ({
+          ...curr,
+          adminUsers: fetchedUsers,
+        }));
+      }
+    }
+    if (!result.ok || !result.session) {
+      return {
+        ok: false,
+        error: result.error ?? 'اسم المستخدم أو كلمة المرور الخاصة بالمشرف غير صحيحة.',
+      };
+    }
+    setAdminSessionNotice(null);
+    setAdminSession(result.session);
+    return { ok: true };
+  };
+
+  const handleVerifyAdminPasswordForAction = async (
+    enteredPassword: string
+  ): Promise<boolean> => {
+    const clean = enteredPassword.trim();
+    if (!clean) return false;
+
+    const currentSession = adminSessionRef.current;
+    if (currentSession?.kind === 'sub_admin') {
+      const subUser = (stateRef.current.adminUsers ?? []).find(
+        (u) => u.id === currentSession.adminUserId && u.isActive
+      );
+      if (subUser && subUser.password === clean) {
+        return true;
+      }
+    }
+
+    const result = await verifyAdminPasswordFromFirestore(
+      clean,
+      stateRef.current.settings.adminPassword
+    );
     return result.valid;
+  };
+
+  const handleSaveAdminUser = async (
+    draft: AdminUserDraftInput,
+    editingUserId?: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!hasAdminPermission(adminSessionRef.current, 'manage_admins')) {
+      return { ok: false, error: 'لا تملك صلاحية إدارة حسابات الإدارة.' };
+    }
+    const prev = stateRef.current;
+    const existingUsers = prev.adminUsers ?? [];
+    const validation = validateAdminUserDraft(draft, existingUsers, editingUserId);
+    if (!validation.valid) {
+      return { ok: false, error: validation.error };
+    }
+
+    const now = new Date().toISOString();
+    const norm = validation.normalized;
+    let nextUsers: AdminUser[];
+    let summaryText: string;
+
+    if (editingUserId) {
+      const target = existingUsers.find((u) => u.id === editingUserId);
+      if (!target) {
+        return { ok: false, error: 'الحساب الإداري المطلوب تعديله غير موجود.' };
+      }
+      const updatedUser: AdminUser = {
+        ...target,
+        ...norm,
+        updatedAt: now,
+      };
+      nextUsers = existingUsers.map((u) => (u.id === editingUserId ? updatedUser : u));
+      summaryText = `تعديل بيانات وصلاحيات الحساب الإداري: ${updatedUser.fullName} (${updatedUser.username}) — الصلاحيات (${updatedUser.permissions.length}) — الحالة: ${updatedUser.isActive ? 'نشط' : 'موقوف'}.`;
+    } else {
+      const createdUser: AdminUser = {
+        id: `adm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        ...norm,
+        createdAt: now,
+        updatedAt: now,
+      };
+      nextUsers = [...existingUsers, createdUser];
+      summaryText = `إضافة حساب إداري جديد: ${createdUser.fullName} (${createdUser.roleTitle} · ${createdUser.username}) بصلاحيات (${createdUser.permissions.length}).`;
+    }
+
+    const log = makeLog(
+      'admin',
+      formatAdminActorName(adminSessionRef.current),
+      'ADMIN_USERS_UPDATED',
+      summaryText
+    );
+
+    try {
+      await saveAdminUsersInCloud(nextUsers, prev.settings, prev.tieResolutions, log);
+      setState((curr) => ({
+        ...curr,
+        adminUsers: nextUsers,
+        auditLogs: [log, ...curr.auditLogs],
+      }));
+      setCloudStatus('connected');
+      setCloudStatusDetail('متصل لحظياً بقاعدة بيانات Cloud Firestore');
+      return { ok: true };
+    } catch {
+      setCloudStatus('disconnected');
+      setCloudStatusDetail('تعذر حفظ حسابات الإدارة في Firestore');
+      return {
+        ok: false,
+        error: 'تعذر حفظ الحساب الإداري في قاعدة البيانات السحابية. حاول مرة أخرى.',
+      };
+    }
+  };
+
+  const handleToggleAdminUserStatus = async (
+    userId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!hasAdminPermission(adminSessionRef.current, 'manage_admins')) {
+      return { ok: false, error: 'لا تملك صلاحية إدارة حسابات الإدارة.' };
+    }
+    const prev = stateRef.current;
+    const existingUsers = prev.adminUsers ?? [];
+    const target = existingUsers.find((u) => u.id === userId);
+    if (!target) {
+      return { ok: false, error: 'الحساب الإداري غير موجود.' };
+    }
+    const nextActive = !target.isActive;
+    const updatedUser: AdminUser = {
+      ...target,
+      isActive: nextActive,
+      updatedAt: new Date().toISOString(),
+    };
+    const nextUsers = existingUsers.map((u) => (u.id === userId ? updatedUser : u));
+    const log = makeLog(
+      'admin',
+      formatAdminActorName(adminSessionRef.current),
+      'ADMIN_USERS_UPDATED',
+      `${nextActive ? 'تفعيل' : 'إيقاف'} الحساب الإداري: ${target.fullName} (${target.username}).`
+    );
+
+    try {
+      await saveAdminUsersInCloud(nextUsers, prev.settings, prev.tieResolutions, log);
+      setState((curr) => ({
+        ...curr,
+        adminUsers: nextUsers,
+        auditLogs: [log, ...curr.auditLogs],
+      }));
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'تعذر تحديث حالة الحساب في Firestore.' };
+    }
+  };
+
+  const handleDeleteAdminUser = async (
+    userId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!hasAdminPermission(adminSessionRef.current, 'manage_admins')) {
+      return { ok: false, error: 'لا تملك صلاحية إدارة حسابات الإدارة.' };
+    }
+    const prev = stateRef.current;
+    const existingUsers = prev.adminUsers ?? [];
+    const target = existingUsers.find((u) => u.id === userId);
+    if (!target) {
+      return { ok: false, error: 'الحساب الإداري غير موجود.' };
+    }
+    const nextUsers = existingUsers.filter((u) => u.id !== userId);
+    const log = makeLog(
+      'admin',
+      formatAdminActorName(adminSessionRef.current),
+      'ADMIN_USERS_UPDATED',
+      `حذف الحساب الإداري الإضافي: ${target.fullName} (${target.username}).`
+    );
+
+    try {
+      await saveAdminUsersInCloud(nextUsers, prev.settings, prev.tieResolutions, log);
+      setState((curr) => ({
+        ...curr,
+        adminUsers: nextUsers,
+        auditLogs: [log, ...curr.auditLogs],
+      }));
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'تعذر حذف الحساب من Firestore.' };
+    }
   };
 
   const handleChangeAdminPassword = async (
     currentPassword: string,
     newPassword: string
   ): Promise<{ ok: boolean; error?: string }> => {
+    if (!isMainAdminSession(adminSessionRef.current)) {
+      return {
+        ok: false,
+        error: 'تغيير كلمة مرور المدير الرئيسي متاح للمدير الرئيسي فقط.',
+      };
+    }
     const verification = await verifyAdminPasswordFromFirestore(
       currentPassword,
       stateRef.current.settings.adminPassword
@@ -577,15 +895,16 @@ export default function App() {
     const prev = stateRef.current;
     const log = makeLog(
       'admin',
-      'المشرف العام',
+      formatAdminActorName(adminSessionRef.current),
       'ADMIN_PASSWORD_CHANGED',
-      'تم تغيير كلمة مرور لوحة الإدارة وتحديثها في قاعدة البيانات.'
+      'تم تغيير كلمة مرور لوحة الإدارة الرئيسية وتحديثها في قاعدة البيانات.'
     );
 
     try {
       const nextSettings = await changeAdminPasswordInCloud(
         prev.settings,
         prev.tieResolutions,
+        prev.adminUsers ?? [],
         newPassword,
         log
       );
@@ -612,6 +931,12 @@ export default function App() {
   const handleExecuteDangerReset = async (
     mode: DangerResetMode
   ): Promise<{ ok: boolean; message: string }> => {
+    if (!hasAdminPermission(adminSessionRef.current, 'reset_system')) {
+      return {
+        ok: false,
+        message: 'لا تملك صلاحية إعادة الضبط والمسح (المنطقة الخطرة).',
+      };
+    }
     const prev = stateRef.current;
     const timestamp = new Date().toISOString();
     const meta = DANGER_RESET_OPTIONS[mode];
@@ -619,7 +944,7 @@ export default function App() {
       id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       timestamp,
       actorRole: 'admin',
-      actorName: 'المشرف العام',
+      actorName: formatAdminActorName(adminSessionRef.current),
       actionType: meta.actionType,
       summary: buildDangerResetAuditSummary(
         mode,
@@ -701,10 +1026,16 @@ export default function App() {
           <AdminDashboardView
             state={state}
             allocation={allocation}
-            isAdminAuthenticated={isAdminAuthenticated}
-            onVerifyAdminLogin={handleVerifyAdminLogin}
-            onAuthenticateAdmin={() => setIsAdminAuthenticated(true)}
-            onLogoutAdmin={() => setIsAdminAuthenticated(false)}
+            adminSession={adminSession}
+            adminSessionNotice={adminSessionNotice}
+            onClearSessionNotice={() => setAdminSessionNotice(null)}
+            onLoginMainAdmin={handleLoginMainAdmin}
+            onLoginSubAdmin={handleLoginSubAdmin}
+            onLogoutAdmin={() => setAdminSession(null)}
+            onVerifyAdminPasswordForAction={handleVerifyAdminPasswordForAction}
+            onSaveAdminUser={handleSaveAdminUser}
+            onToggleAdminUserStatus={handleToggleAdminUserStatus}
+            onDeleteAdminUser={handleDeleteAdminUser}
             onToggleSubmission={handleToggleSubmission}
             onToggleFinalized={handleToggleFinalized}
             onToggleShowTags={handleToggleShowTags}

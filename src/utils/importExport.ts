@@ -370,6 +370,7 @@ export function parseFullStateJson(rawText: string): SystemState {
       adminPassword: 'admin',
       finalizedAt: null,
     },
+    adminUsers: Array.isArray(parsed.adminUsers) ? parsed.adminUsers : [],
     auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
   };
 }

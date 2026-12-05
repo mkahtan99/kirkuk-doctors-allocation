@@ -61,10 +61,14 @@ export const localPersistenceAdapter: PersistenceAdapter = {
       }
       const seed = createInitialSystemState();
       const merged = mergeMissingSeedDoctors(parsed.doctors, seed.doctors);
-      if (merged.added.length > 0) {
+      const normalizedAdminUsers = Array.isArray(parsed.adminUsers)
+        ? parsed.adminUsers
+        : [];
+      if (merged.added.length > 0 || !Array.isArray(parsed.adminUsers)) {
         const updatedState: SystemState = {
           ...parsed,
           doctors: merged.doctors,
+          adminUsers: normalizedAdminUsers,
         };
         window.localStorage.setItem(STORAGE_KEY, JSON.stringify(updatedState));
         return updatedState;
