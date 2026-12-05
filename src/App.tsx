@@ -53,6 +53,11 @@ import {
   DangerResetMode,
 } from './utils/dangerZone';
 import { localPersistenceAdapter } from './utils/storage';
+import {
+  clearActiveDoctorSession,
+  loadActiveDoctorSession,
+  saveActiveDoctorSession,
+} from './utils/doctorDraft';
 
 function makeLog(
   actorRole: AuditActorRole,
@@ -84,8 +89,18 @@ export default function App() {
     'جارٍ الاتصال بقاعدة بيانات Cloud Firestore...'
   );
 
-  const [activeSection, setActiveSection] = useState<AppSection>('public');
-  const [loggedInDoctorId, setLoggedInDoctorId] = useState<string | null>(null);
+  const [activeSection, setActiveSection] = useState<AppSection>(() => {
+    if (typeof window !== 'undefined') {
+      const saved = window.sessionStorage?.getItem('kirkuk_active_section');
+      if (saved === 'doctor' || saved === 'admin' || saved === 'public') {
+        return saved;
+      }
+    }
+    return 'public';
+  });
+  const [loggedInDoctorId, setLoggedInDoctorId] = useState<string | null>(() =>
+    loadActiveDoctorSession()
+  );
   const [adminSession, setAdminSession] = useState<AdminSession | null>(null);
   const adminSessionRef = useRef<AdminSession | null>(adminSession);
   adminSessionRef.current = adminSession;
@@ -221,10 +236,15 @@ export default function App() {
     [state.specialties, state.doctors, state.tieResolutions]
   );
 
-  const handleSaveDoctorPreferences = (doctorId: string, preferences: string[]) => {
+  const handleSaveDoctorPreferences = async (
+    doctorId: string,
+    preferences: string[]
+  ): Promise<{ ok: boolean; error?: string }> => {
     const prev = stateRef.current;
     const targetDoc = prev.doctors.find((d) => d.id === doctorId);
-    if (!targetDoc) return;
+    if (!targetDoc) {
+      return { ok: false, error: 'لم يتم العثور على سجل الطبيب في النظام.' };
+    }
     const specNames = new Map(prev.specialties.map((s) => [s.id, s.name]));
     const topChoices = preferences
       .slice(0, 3)
@@ -245,7 +265,25 @@ export default function App() {
       auditLogs: [log, ...curr.auditLogs],
     }));
 
-    syncWithCloud(saveDoctorPreferencesInCloud(updatedDoc, log));
+    try {
+      await saveDoctorPreferencesInCloud(updatedDoc, log);
+      setCloudStatus('connected');
+      setCloudStatusDetail('متصل لحظياً بقاعدة بيانات Cloud Firestore');
+      return { ok: true };
+    } catch (err) {
+      console.error('Failed to sync doctor preferences to Firestore:', err);
+      setCloudStatus('disconnected');
+      setCloudStatusDetail(
+        err instanceof Error
+          ? err.message
+          : 'تعذر حفظ الرغبات في قاعدة البيانات السحابية'
+      );
+      return {
+        ok: false,
+        error:
+          'تعذر حفظ الرغبات في قاعدة البيانات السحابية. تحقق من اتصال الإنترنت وحاول مجدداً.',
+      };
+    }
   };
 
   const handleToggleSubmission = () => {
@@ -519,6 +557,7 @@ export default function App() {
 
     if (loggedInDoctorId === doctorId) {
       setLoggedInDoctorId(null);
+      clearActiveDoctorSession();
     }
 
     syncWithCloud(deleteDoctorInCloud(doctorId, log));
@@ -541,6 +580,7 @@ export default function App() {
       auditLogs: [log, ...curr.auditLogs],
     }));
     setLoggedInDoctorId(null);
+    clearActiveDoctorSession();
 
     syncWithCloud(
       replaceAllDoctorsInCloud(
@@ -575,6 +615,7 @@ export default function App() {
       auditLogs: [log, ...normalizedNewState.auditLogs],
     });
     setLoggedInDoctorId(null);
+    clearActiveDoctorSession();
 
     syncWithCloud(replaceFullStateInCloud(normalizedNewState, log));
   };
@@ -602,6 +643,7 @@ export default function App() {
       auditLogs: [log, ...fresh.auditLogs],
     });
     setLoggedInDoctorId(null);
+    clearActiveDoctorSession();
 
     syncWithCloud(replaceFullStateInCloud(fresh, log));
   };
@@ -984,6 +1026,13 @@ export default function App() {
 
   const handleNavigate = (section: AppSection) => {
     setActiveSection(section);
+    if (typeof window !== 'undefined') {
+      try {
+        window.sessionStorage?.setItem('kirkuk_active_section', section);
+      } catch {
+        // Ignore storage errors
+      }
+    }
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
   };
 
@@ -1016,8 +1065,14 @@ export default function App() {
             allocation={allocation}
             settings={state.settings}
             loggedInDoctorId={loggedInDoctorId}
-            onLoginDoctor={(id) => setLoggedInDoctorId(id)}
-            onLogoutDoctor={() => setLoggedInDoctorId(null)}
+            onLoginDoctor={(id) => {
+              setLoggedInDoctorId(id);
+              saveActiveDoctorSession(id);
+            }}
+            onLogoutDoctor={() => {
+              setLoggedInDoctorId(null);
+              clearActiveDoctorSession();
+            }}
             onSavePreferences={handleSaveDoctorPreferences}
           />
         )}
