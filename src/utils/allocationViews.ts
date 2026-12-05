@@ -35,9 +35,11 @@ export function getCompletedDoctorsSorted(
   const filteredCompleted = completedSorted.filter((doc) => {
     const alloc = allocation.byDoctorId[doc.id];
     const dynRank = rankMap.get(doc.id) ?? doc.seq;
+    const gpaStr = Number(doc.gpa.toFixed(5)).toString();
     return (
       doc.fullName.toLowerCase().includes(q) ||
       String(dynRank).includes(q) ||
+      gpaStr.includes(q) ||
       doc.workplace.toLowerCase().includes(q) ||
       (alloc?.specialtyName?.toLowerCase().includes(q) ?? false)
     );
@@ -46,5 +48,43 @@ export function getCompletedDoctorsSorted(
   return {
     totalCompletedCount: completedSorted.length,
     filteredCompleted,
+  };
+}
+
+export function getPendingDoctorsSorted(
+  doctors: Doctor[],
+  rawQuery = ''
+): {
+  totalPendingCount: number;
+  filteredPending: Doctor[];
+} {
+  const rankMap = buildDynamicRankMap(doctors);
+  const pendingSorted = sortDoctorsByGpaDesc(
+    doctors.filter((doc) => !doc.preferences || doc.preferences.length === 0)
+  );
+
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) {
+    return {
+      totalPendingCount: pendingSorted.length,
+      filteredPending: pendingSorted,
+    };
+  }
+
+  const filteredPending = pendingSorted.filter((doc) => {
+    const dynRank = rankMap.get(doc.id) ?? doc.seq;
+    const gpaStr = Number(doc.gpa.toFixed(5)).toString();
+    return (
+      doc.fullName.toLowerCase().includes(q) ||
+      String(dynRank).includes(q) ||
+      gpaStr.includes(q) ||
+      doc.workplace.toLowerCase().includes(q) ||
+      doc.residence.toLowerCase().includes(q)
+    );
+  });
+
+  return {
+    totalPendingCount: pendingSorted.length,
+    filteredPending,
   };
 }

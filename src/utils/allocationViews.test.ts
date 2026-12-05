@@ -5,6 +5,7 @@ import { Doctor, Specialty } from '../types/allocation';
 import {
   canSubmitDoctorPreferences,
   getCompletedDoctorsSorted,
+  getPendingDoctorsSorted,
   MIN_DOCTOR_PREFERENCES,
 } from './allocationViews';
 
@@ -60,6 +61,49 @@ test('excludes unsubmitted doctors and sorts completed doctors strictly descendi
     searchRes.filteredCompleted.map((d) => d.id),
     ['d3']
   );
+});
+
+test('getPendingDoctorsSorted returns unsubmitted doctors sorted descending by GPA and supports search', () => {
+  const doctors = [
+    makeDoc('d1', 1, 'طبيب مؤجل أ', 88.5, []),
+    makeDoc('d2', 2, 'طبيب مكتمل', 75.12345, ['sp1', 'sp2']),
+    makeDoc('d3', 3, 'طبيب مكتمل آخر', 82.9, ['sp1']),
+    makeDoc('d4', 4, 'طبيب مؤجل ب', 91.25, []),
+    makeDoc('d5', 5, 'طبيب مؤجل ج', 64.1, []),
+  ];
+
+  const { totalPendingCount, filteredPending } = getPendingDoctorsSorted(doctors);
+  assert.equal(totalPendingCount, 3);
+  // Total completed + pending must equal total doctors
+  const completedRes = getCompletedDoctorsSorted(doctors, {
+    byDoctorId: {},
+    bySpecialtyId: {},
+    remainingSeatsBySpecialty: {},
+    heldSeatsBySpecialty: {},
+    conflicts: [],
+    tiePendingDoctorIds: [],
+    waitlistDoctorIds: [],
+    filledSeats: 0,
+    totalSeats: 0,
+    heldSeats: 0,
+  });
+  assert.equal(totalPendingCount + completedRes.totalCompletedCount, doctors.length);
+
+  // Sorted strictly descending by GPA: d4 (91.25) -> d1 (88.5) -> d5 (64.1)
+  assert.deepEqual(
+    filteredPending.map((d) => d.id),
+    ['d4', 'd1', 'd5']
+  );
+
+  // Search by name
+  const byName = getPendingDoctorsSorted(doctors, 'مؤجل ب');
+  assert.equal(byName.filteredPending.length, 1);
+  assert.equal(byName.filteredPending[0].id, 'd4');
+
+  // Search by GPA
+  const byGpa = getPendingDoctorsSorted(doctors, '64.1');
+  assert.equal(byGpa.filteredPending.length, 1);
+  assert.equal(byGpa.filteredPending[0].id, 'd5');
 });
 
 test('enforces minimum 10 specialties before allowing preference submission', () => {

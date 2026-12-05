@@ -19,7 +19,10 @@ import {
 } from '../types/allocation';
 import { getTagStyle } from '../data/seedData';
 import { exportResultsExcel } from '../utils/importExport';
-import { getCompletedDoctorsSorted } from '../utils/allocationViews';
+import {
+  getCompletedDoctorsSorted,
+  getPendingDoctorsSorted,
+} from '../utils/allocationViews';
 import { buildDynamicRankMap, sortDoctorsByGpaDesc } from '../utils/doctorRanking';
 
 interface PublicResultsViewProps {
@@ -31,7 +34,7 @@ interface PublicResultsViewProps {
 }
 
 type SeatFilter = 'all' | 'available' | 'full' | 'zero';
-type ViewMode = 'completed' | 'specialties' | 'doctors';
+type ViewMode = 'completed' | 'pending' | 'specialties' | 'doctors';
 
 export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
   specialties,
@@ -101,6 +104,11 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
   const { totalCompletedCount, filteredCompleted: completedDoctorsForTable } = useMemo(
     () => getCompletedDoctorsSorted(doctors, allocation, searchQuery),
     [doctors, allocation, searchQuery]
+  );
+
+  const { totalPendingCount, filteredPending: pendingDoctorsForTable } = useMemo(
+    () => getPendingDoctorsSorted(doctors, searchQuery),
+    [doctors, searchQuery]
   );
 
   const filteredWaitlist = useMemo(() => {
@@ -276,6 +284,17 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
                 }`}
               >
                 المكملون للترشيح (حسب المعدل)
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('pending')}
+                className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  viewMode === 'pending'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                غير المكملين للترشيح
               </button>
               <button
                 type="button"
@@ -606,6 +625,86 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
               </tbody>
             </table>
           </div>
+        </section>
+      ) : viewMode === 'pending' ? (
+        /* Pending / Uncompleted Applicants Sorted by GPA */
+        <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3.5">
+            <div>
+              <h2 className="font-display text-sm sm:text-base font-bold text-slate-900">
+                غير المكملين للترشيح
+              </h2>
+              <p className="text-xs text-slate-500">
+                يعرض هذا الجدول الأطباء الذين لم يكملوا اختيار رغباتهم بعد، مرتبين تنازلياً حسب المعدل التراكمي.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                data-testid="pending-doctors-counter"
+                className="font-mono-tabular rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-900"
+              >
+                غير المكملين للترشيح: {totalPendingCount} / {doctors.length}
+              </span>
+              {query && (
+                <span className="font-mono-tabular text-xs font-medium text-slate-500">
+                  المطابقون للبحث: {pendingDoctorsForTable.length}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {pendingDoctorsForTable.length === 0 ? (
+            <div className="p-8 text-center text-xs sm:text-sm text-slate-500">
+              {totalPendingCount === 0
+                ? 'جميع الأطباء الـ 143 أكملوا تقديم رغباتهم بنجاح.'
+                : 'لا يوجد طبيب غير مكمل يطابق معايير البحث الحالية.'}
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-right text-xs sm:text-sm">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                    <th className="px-3 py-2.5 font-semibold w-16">الترتيب</th>
+                    <th className="px-3 py-2.5 font-semibold w-16">التسلسل</th>
+                    <th className="px-3 py-2.5 font-semibold">اسم الطبيب الكامل</th>
+                    <th className="px-3 py-2.5 font-semibold w-28">المعدل التراكمي</th>
+                    <th className="px-3 py-2.5 font-semibold">محل الاشتغال</th>
+                    <th className="px-3 py-2.5 font-semibold w-32">الحالة</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {pendingDoctorsForTable.map((doc, idx) => {
+                    const dynRank = dynamicRankByDoctorId.get(doc.id) ?? doc.seq;
+                    return (
+                      <tr key={doc.id} className="hover:bg-slate-50">
+                        <td className="px-3 py-2.5 font-mono-tabular font-semibold text-slate-600">
+                          {idx + 1}
+                        </td>
+                        <td className="px-3 py-2.5 font-mono-tabular text-slate-500">
+                          {dynRank}
+                        </td>
+                        <td className="px-3 py-2.5 font-medium text-slate-900">
+                          {doc.fullName}
+                        </td>
+                        <td className="px-3 py-2.5 font-mono-tabular font-semibold text-slate-900">
+                          {Number(doc.gpa.toFixed(5))}
+                        </td>
+                        <td className="px-3 py-2.5 text-slate-600">
+                          {doc.workplace}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800">
+                            <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                            لم يقدّم بعد
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </section>
       ) : (
         /* Completed Applicants Sorted by GPA */
