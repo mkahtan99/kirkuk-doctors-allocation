@@ -467,6 +467,76 @@ export async function saveDoctorPreferencesInCloud(
   }
 }
 
+export interface ChangeDoctorPasswordCloudResult {
+  ok: boolean;
+  error?: string;
+  updatedDoctor?: Doctor;
+}
+
+export async function changeDoctorPasswordInCloud(
+  doctor: Doctor,
+  currentPassword: string,
+  newPassword: string,
+  log: AuditLogEntry
+): Promise<ChangeDoctorPasswordCloudResult> {
+  const cleanCurrent = currentPassword.trim();
+  const cleanNew = newPassword.trim();
+  const doctorRef = doc(db, COL_DOCTORS, doctor.id);
+
+  try {
+    const snap = await getDocFromServer(doctorRef);
+    const existsInCloud = snap.exists();
+    const cloudPassword =
+      existsInCloud && typeof snap.data()?.password === 'string'
+        ? String(snap.data().password).trim()
+        : doctor.password.trim();
+
+    if (cleanCurrent !== cloudPassword) {
+      return {
+        ok: false,
+        error: 'كلمة المرور الحالية غير صحيحة.',
+      };
+    }
+
+    const updatedDoctor: Doctor = {
+      ...doctor,
+      password: cleanNew,
+    };
+
+    const ops: BatchOp[] = [
+      existsInCloud
+        ? {
+            type: 'update',
+            ref: doctorRef,
+            data: { password: cleanNew },
+          }
+        : {
+            type: 'set',
+            ref: doctorRef,
+            data: serializeDoctor(updatedDoctor),
+          },
+      {
+        type: 'set',
+        ref: doc(db, COL_AUDIT_LOGS, log.id),
+        data: serializeAuditLog(log),
+      },
+    ];
+
+    await commitBatchInChunks(ops);
+    return {
+      ok: true,
+      updatedDoctor,
+    };
+  } catch (error) {
+    logFirestoreError(
+      error,
+      OperationType.UPDATE,
+      `${COL_DOCTORS}/${doctor.id}:password`
+    );
+    throw error;
+  }
+}
+
 export interface AdminVerifyResult {
   valid: boolean;
   source: 'firestore' | 'local-fallback';

@@ -16,6 +16,7 @@ import {
   RotateCcw,
   ChevronDown,
   X,
+  KeyRound,
 } from 'lucide-react';
 import {
   AllocationResult,
@@ -36,6 +37,10 @@ import {
   reconcileDoctorPreferencesOnLogin,
   saveDoctorDraft,
 } from '../utils/doctorDraft';
+import {
+  MIN_DOCTOR_PASSWORD_LENGTH,
+  validateDoctorPasswordChange,
+} from '../utils/doctorPassword';
 
 interface DoctorPortalViewProps {
   doctors: Doctor[];
@@ -49,6 +54,12 @@ interface DoctorPortalViewProps {
     doctorId: string,
     preferences: string[]
   ) => Promise<{ ok: boolean; error?: string } | boolean | void> | void;
+  onChangeDoctorPassword: (
+    doctorId: string,
+    currentPassword: string,
+    newPassword: string,
+    confirmPassword: string
+  ) => Promise<{ ok: boolean; error?: string }>;
 }
 
 const normalizeArabicSearch = (text: string): string =>
@@ -69,6 +80,7 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
   onLoginDoctor,
   onLogoutDoctor,
   onSavePreferences,
+  onChangeDoctorPassword,
 }) => {
   const [selectedDoctorId, setSelectedDoctorId] = useState('');
   const [doctorQuery, setDoctorQuery] = useState('');
@@ -132,6 +144,18 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
   const [isSaving, setIsSaving] = useState(false);
   const [restoredDraftNotice, setRestoredDraftNotice] = useState<string | null>(null);
 
+  // Self-service password change modal state
+  const [isPwdModalOpen, setIsPwdModalOpen] = useState(false);
+  const [currentPwdInput, setCurrentPwdInput] = useState('');
+  const [newPwdInput, setNewPwdInput] = useState('');
+  const [confirmPwdInput, setConfirmPwdInput] = useState('');
+  const [showCurrentPwd, setShowCurrentPwd] = useState(false);
+  const [showNewPwd, setShowNewPwd] = useState(false);
+  const [showConfirmPwd, setShowConfirmPwd] = useState(false);
+  const [pwdChangeError, setPwdChangeError] = useState<string | null>(null);
+  const [isUpdatingPwd, setIsUpdatingPwd] = useState(false);
+  const [pwdSuccessBanner, setPwdSuccessBanner] = useState<string | null>(null);
+
   const loadedDoctorIdRef = useRef<string | null>(null);
 
   // Load preferences ONLY once when doctor changes/logs in, isolated from background onSnapshot updates
@@ -142,6 +166,12 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
       setRestoredDraftNotice(null);
       setSaveBanner(null);
       setSaveError(null);
+      setIsPwdModalOpen(false);
+      setPwdSuccessBanner(null);
+      setPwdChangeError(null);
+      setCurrentPwdInput('');
+      setNewPwdInput('');
+      setConfirmPwdInput('');
       return;
     }
 
@@ -156,6 +186,7 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
       setDraftPreferences(reconciled.preferences);
       setSaveBanner(null);
       setSaveError(null);
+      setPwdSuccessBanner(null);
 
       if (reconciled.isRestoredFromDraft) {
         setRestoredDraftNotice(
@@ -316,6 +347,72 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
     setRestoredDraftNotice(null);
     setSaveBanner(null);
     setSaveError(null);
+  };
+
+  const handleOpenPwdModal = () => {
+    setCurrentPwdInput('');
+    setNewPwdInput('');
+    setConfirmPwdInput('');
+    setShowCurrentPwd(false);
+    setShowNewPwd(false);
+    setShowConfirmPwd(false);
+    setPwdChangeError(null);
+    setIsPwdModalOpen(true);
+  };
+
+  const handleClosePwdModal = () => {
+    if (isUpdatingPwd) return;
+    setIsPwdModalOpen(false);
+    setPwdChangeError(null);
+    setCurrentPwdInput('');
+    setNewPwdInput('');
+    setConfirmPwdInput('');
+  };
+
+  const handleSubmitPwdChange = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentDoctor || isUpdatingPwd) return;
+
+    setPwdChangeError(null);
+    const localValidation = validateDoctorPasswordChange({
+      currentPassword: currentPwdInput,
+      newPassword: newPwdInput,
+      confirmPassword: confirmPwdInput,
+      storedPassword: currentDoctor.password,
+    });
+    if (!localValidation.valid) {
+      setPwdChangeError(localValidation.error ?? 'يرجى التحقق من الحقول المدخلة.');
+      return;
+    }
+
+    setIsUpdatingPwd(true);
+    try {
+      const res = await onChangeDoctorPassword(
+        currentDoctor.id,
+        currentPwdInput,
+        newPwdInput,
+        confirmPwdInput
+      );
+      if (!res.ok) {
+        setPwdChangeError(res.error ?? 'تعذر تحديث كلمة المرور. يرجى المحاولة مجدداً.');
+        return;
+      }
+
+      setIsPwdModalOpen(false);
+      setCurrentPwdInput('');
+      setNewPwdInput('');
+      setConfirmPwdInput('');
+      setPwdChangeError(null);
+      setPwdSuccessBanner(
+        'تم تحديث كلمة المرور الخاصة بك بنجاح وحفظها في قاعدة البيانات.'
+      );
+    } catch {
+      setPwdChangeError(
+        'حدث خطأ غير متوقع أثناء تحديث كلمة المرور. يرجى المحاولة مرة أخرى.'
+      );
+    } finally {
+      setIsUpdatingPwd(false);
+    }
   };
 
   if (!currentDoctor) {
@@ -557,14 +654,26 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
             </h1>
           </div>
 
-          <button
-            type="button"
-            onClick={onLogoutDoctor}
-            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 self-start sm:self-auto"
-          >
-            <LogOut className="h-3.5 w-3.5" />
-            <span>تسجيل الخروج</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+            <button
+              type="button"
+              onClick={handleOpenPwdModal}
+              data-testid="open-doctor-password-modal"
+              className="inline-flex items-center gap-2 rounded-lg border border-teal-200 bg-teal-50 px-3.5 py-2 text-xs font-semibold text-teal-800 transition-colors hover:bg-teal-100"
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+              <span>تغيير كلمة المرور</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onLogoutDoctor}
+              className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span>تسجيل الخروج</span>
+            </button>
+          </div>
         </div>
 
         <div className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
@@ -625,6 +734,27 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
               ? 'تم اعتماد النتائج نهائياً من قبل الإدارة — التعديل مقفل حالياً.'
               : 'نافذة تعديل الرغبات مغلقة مؤقتاً من قبل الإدارة — يمكنك الاطلاع على رغباتك فقط.'}
           </span>
+        </div>
+      )}
+
+      {pwdSuccessBanner && (
+        <div
+          role="status"
+          data-testid="doctor-password-success-banner"
+          className="flex items-center justify-between gap-3 rounded-xl border border-emerald-300 bg-emerald-50 p-4 text-sm font-medium text-emerald-950"
+        >
+          <div className="flex items-center gap-2.5">
+            <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-700" />
+            <span>{pwdSuccessBanner}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setPwdSuccessBanner(null)}
+            className="rounded-lg p-1 text-emerald-700 hover:bg-emerald-100"
+            aria-label="إغلاق رسالة النجاح"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
       )}
 
@@ -919,6 +1049,182 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
           </div>
         </section>
       </div>
+
+      {/* Change Password Modal */}
+      {isPwdModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-[1px]"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="doctor-change-password-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) handleClosePwdModal();
+          }}
+        >
+          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white shadow-xl overflow-hidden">
+            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-teal-50 text-teal-700">
+                  <KeyRound className="h-4.5 w-4.5" />
+                </div>
+                <div>
+                  <h2
+                    id="doctor-change-password-title"
+                    className="font-display text-base font-bold text-slate-900"
+                  >
+                    تغيير كلمة المرور
+                  </h2>
+                  <p className="text-xs text-slate-500 truncate max-w-[260px]">
+                    {currentDoctor.fullName}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleClosePwdModal}
+                disabled={isUpdatingPwd}
+                aria-label="إغلاق نافذة تغيير كلمة المرور"
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitPwdChange} className="p-5 space-y-4">
+              <div>
+                <label
+                  htmlFor="doc-current-password"
+                  className="block text-xs font-semibold text-slate-700 mb-1.5"
+                >
+                  كلمة المرور الحالية
+                </label>
+                <div className="relative">
+                  <input
+                    id="doc-current-password"
+                    type={showCurrentPwd ? 'text' : 'password'}
+                    value={currentPwdInput}
+                    onChange={(e) => {
+                      setCurrentPwdInput(e.target.value);
+                      setPwdChangeError(null);
+                    }}
+                    placeholder="أدخل كلمة المرور الحالية"
+                    autoComplete="current-password"
+                    dir="ltr"
+                    className="w-full rounded-lg border border-slate-300 bg-slate-50 py-2.5 px-3.5 pl-10 text-sm text-slate-900 text-left focus:border-teal-700 focus:bg-white focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowCurrentPwd((v) => !v)}
+                    aria-label={showCurrentPwd ? 'إخفاء كلمة المرور الحالية' : 'إظهار كلمة المرور الحالية'}
+                    className="absolute left-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700"
+                  >
+                    {showCurrentPwd ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="doc-new-password"
+                  className="block text-xs font-semibold text-slate-700 mb-1.5"
+                >
+                  كلمة المرور الجديدة
+                </label>
+                <div className="relative">
+                  <input
+                    id="doc-new-password"
+                    type={showNewPwd ? 'text' : 'password'}
+                    value={newPwdInput}
+                    onChange={(e) => {
+                      setNewPwdInput(e.target.value);
+                      setPwdChangeError(null);
+                    }}
+                    placeholder={`لا تقل عن ${MIN_DOCTOR_PASSWORD_LENGTH} أحرف أو أرقام`}
+                    autoComplete="new-password"
+                    dir="ltr"
+                    className="w-full rounded-lg border border-slate-300 bg-slate-50 py-2.5 px-3.5 pl-10 text-sm text-slate-900 text-left focus:border-teal-700 focus:bg-white focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewPwd((v) => !v)}
+                    aria-label={showNewPwd ? 'إخفاء كلمة المرور الجديدة' : 'إظهار كلمة المرور الجديدة'}
+                    className="absolute left-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700"
+                  >
+                    {showNewPwd ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  يجب أن تتكون من {MIN_DOCTOR_PASSWORD_LENGTH} أحرف أو أرقام على الأقل.
+                </p>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="doc-confirm-password"
+                  className="block text-xs font-semibold text-slate-700 mb-1.5"
+                >
+                  تأكيد كلمة المرور الجديدة
+                </label>
+                <div className="relative">
+                  <input
+                    id="doc-confirm-password"
+                    type={showConfirmPwd ? 'text' : 'password'}
+                    value={confirmPwdInput}
+                    onChange={(e) => {
+                      setConfirmPwdInput(e.target.value);
+                      setPwdChangeError(null);
+                    }}
+                    placeholder="أعد إدخال كلمة المرور الجديدة"
+                    autoComplete="new-password"
+                    dir="ltr"
+                    className="w-full rounded-lg border border-slate-300 bg-slate-50 py-2.5 px-3.5 pl-10 text-sm text-slate-900 text-left focus:border-teal-700 focus:bg-white focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowConfirmPwd((v) => !v)}
+                    aria-label={showConfirmPwd ? 'إخفاء تأكيد كلمة المرور' : 'إظهار تأكيد كلمة المرور'}
+                    className="absolute left-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700"
+                  >
+                    {showConfirmPwd ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+              </div>
+
+              {pwdChangeError && (
+                <div
+                  role="alert"
+                  data-testid="doctor-password-error"
+                  className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-semibold text-red-800"
+                >
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+                  <span>{pwdChangeError}</span>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={handleClosePwdModal}
+                  disabled={isUpdatingPwd}
+                  className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="submit"
+                  disabled={isUpdatingPwd}
+                  className="inline-flex items-center gap-2 rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  <span>
+                    {isUpdatingPwd ? 'جارٍ التحديث...' : 'حفظ كلمة المرور الجديدة'}
+                  </span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

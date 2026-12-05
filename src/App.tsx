@@ -10,6 +10,7 @@ import { testFirestoreConnection } from './firebase';
 import {
   batchUpdateDoctorsInCloud,
   changeAdminPasswordInCloud,
+  changeDoctorPasswordInCloud,
   deleteDoctorInCloud,
   executeDangerResetInCloud,
   replaceAllDoctorsInCloud,
@@ -58,6 +59,10 @@ import {
   loadActiveDoctorSession,
   saveActiveDoctorSession,
 } from './utils/doctorDraft';
+import {
+  buildDoctorPasswordAuditSummary,
+  validateDoctorPasswordChange,
+} from './utils/doctorPassword';
 
 function makeLog(
   actorRole: AuditActorRole,
@@ -282,6 +287,89 @@ export default function App() {
         ok: false,
         error:
           'تعذر حفظ الرغبات في قاعدة البيانات السحابية. تحقق من اتصال الإنترنت وحاول مجدداً.',
+      };
+    }
+  };
+
+  const handleChangeDoctorPassword = async (
+    doctorId: string,
+    currentPassword: string,
+    newPassword: string,
+    confirmPassword: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!loggedInDoctorId || loggedInDoctorId !== doctorId) {
+      return {
+        ok: false,
+        error: 'يجب تسجيل الدخول أولاً لتغيير كلمة المرور الخاصة بحسابك.',
+      };
+    }
+
+    const prev = stateRef.current;
+    const targetDoc = prev.doctors.find((d) => d.id === doctorId);
+    if (!targetDoc) {
+      return {
+        ok: false,
+        error: 'لم يتم العثور على سجل الطبيب في النظام.',
+      };
+    }
+
+    const validation = validateDoctorPasswordChange({
+      currentPassword,
+      newPassword,
+      confirmPassword,
+    });
+    if (!validation.valid) {
+      return {
+        ok: false,
+        error: validation.error,
+      };
+    }
+
+    const log = makeLog(
+      'doctor',
+      targetDoc.fullName,
+      'DOCTOR_PASSWORD_CHANGED',
+      buildDoctorPasswordAuditSummary(targetDoc.fullName)
+    );
+
+    try {
+      const cloudRes = await changeDoctorPasswordInCloud(
+        targetDoc,
+        currentPassword,
+        newPassword,
+        log
+      );
+
+      if (!cloudRes.ok || !cloudRes.updatedDoctor) {
+        return {
+          ok: false,
+          error: cloudRes.error ?? 'كلمة المرور الحالية غير صحيحة.',
+        };
+      }
+
+      const nextDoc = cloudRes.updatedDoctor;
+      setState((curr) => ({
+        ...curr,
+        doctors: curr.doctors.map((d) =>
+          d.id === doctorId ? { ...d, password: nextDoc.password } : d
+        ),
+        auditLogs: [log, ...curr.auditLogs],
+      }));
+      saveActiveDoctorSession(doctorId);
+      setCloudStatus('connected');
+      setCloudStatusDetail('متصل لحظياً بقاعدة بيانات Cloud Firestore');
+      return { ok: true };
+    } catch (err) {
+      setCloudStatus('disconnected');
+      setCloudStatusDetail(
+        err instanceof Error
+          ? err.message
+          : 'تعذر تحديث كلمة المرور في قاعدة البيانات السحابية'
+      );
+      return {
+        ok: false,
+        error:
+          'تعذر حفظ كلمة المرور الجديدة في قاعدة البيانات السحابية. تحقق من الاتصال وحاول مجدداً.',
       };
     }
   };
@@ -1074,6 +1162,7 @@ export default function App() {
               clearActiveDoctorSession();
             }}
             onSavePreferences={handleSaveDoctorPreferences}
+            onChangeDoctorPassword={handleChangeDoctorPassword}
           />
         )}
 
