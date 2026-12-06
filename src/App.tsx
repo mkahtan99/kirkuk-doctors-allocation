@@ -4,10 +4,12 @@ import { PublicResultsView } from './components/PublicResultsView';
 import { DoctorPortalView } from './components/DoctorPortalView';
 import { AdminDashboardView } from './components/AdminDashboardView';
 import { PrintableReportModal } from './components/PrintableReportModal';
+import { TrialModePublicBanner } from './components/TrialModePublicBanner';
 import { createInitialSystemState } from './data/seedData';
 import { runGlobalAllocation } from './engine/allocator';
 import { testFirestoreConnection } from './firebase';
 import {
+  approveTrialSeatsModeInCloud,
   batchUpdateDoctorsInCloud,
   changeAdminPasswordInCloud,
   changeDoctorPasswordInCloud,
@@ -15,12 +17,14 @@ import {
   executeDangerResetInCloud,
   replaceAllDoctorsInCloud,
   replaceFullStateInCloud,
+  revertTrialSeatsModeInCloud,
   saveAdminUsersInCloud,
   saveDoctorInCloud,
   saveDoctorPreferencesInCloud,
   SeedCloudResult,
   seedInitialDataToFirestore,
   setDoctorActiveStatusInCloud,
+  startTrialSeatsModeInCloud,
   subscribeToFirestoreState,
   SyncMissingDoctorsResult,
   syncMissingSeedDoctorsToFirestore,
@@ -69,6 +73,12 @@ import {
   DOCTOR_DEACTIVATED_SESSION_NOTICE,
   isDoctorActive,
 } from './utils/doctorStatus';
+import {
+  buildTrialAuditSummary,
+  buildTrialSeatsBackup,
+  computeTrialSeatDiffs,
+  isTrialModeActive,
+} from './utils/trialSeatsMode';
 
 function makeLog(
   actorRole: AuditActorRole,
@@ -576,11 +586,12 @@ export default function App() {
     const target = prev.specialties.find((s) => s.id === specId);
     if (!target || target.seats === seats) return;
     const updatedSpec = { ...target, seats };
+    const trialPrefix = isTrialModeActive(prev.settings) ? '[وضع تجريبي] ' : '';
     const log = makeLog(
       'admin',
       formatAdminActorName(adminSessionRef.current),
       'SEATS_UPDATED',
-      `تعديل مقاعد اختصاص ${target.name} من ${target.seats} إلى ${seats}.`
+      `${trialPrefix}تعديل مقاعد اختصاص ${target.name} من ${target.seats} إلى ${seats}.`
     );
 
     setState((curr) => ({
@@ -616,6 +627,171 @@ export default function App() {
     }));
 
     syncWithCloud(updateSpecialtyInCloud(updatedSpec, log));
+  };
+
+  const handleStartTrialMode = async (): Promise<{
+    ok: boolean;
+    error?: string;
+    preservedExistingBackup?: boolean;
+  }> => {
+    if (!hasAdminPermission(adminSessionRef.current, 'manage_seats')) {
+      return {
+        ok: false,
+        error: 'لا تملك صلاحية إدارة المقاعد والاختصاصات لتفعيل الوضع التجريبي.',
+      };
+    }
+    const prev = stateRef.current;
+    const actorName = formatAdminActorName(adminSessionRef.current);
+    const backupPreview =
+      isTrialModeActive(prev.settings) && prev.settings.trialSeatsBackup
+        ? prev.settings.trialSeatsBackup
+        : buildTrialSeatsBackup(prev.specialties);
+    const summary = computeTrialSeatDiffs(prev.specialties, backupPreview);
+    const log = makeLog(
+      'admin',
+      actorName,
+      'TRIAL_MODE_STARTED',
+      buildTrialAuditSummary('start', summary)
+    );
+
+    try {
+      const res = await startTrialSeatsModeInCloud(
+        prev.specialties,
+        prev.settings,
+        prev.tieResolutions,
+        prev.adminUsers ?? [],
+        actorName,
+        log
+      );
+      setState((curr) => ({
+        ...curr,
+        settings: res.nextSettings,
+        auditLogs: [log, ...curr.auditLogs],
+      }));
+      setCloudStatus('connected');
+      setCloudStatusDetail('متصل لحظياً بقاعدة بيانات Cloud Firestore');
+      return { ok: true, preservedExistingBackup: res.preservedExistingBackup };
+    } catch (err) {
+      setCloudStatus('disconnected');
+      setCloudStatusDetail(
+        err instanceof Error
+          ? err.message
+          : 'تعذر تفعيل الوضع التجريبي في Firestore'
+      );
+      return {
+        ok: false,
+        error:
+          'تعذر تفعيل الوضع التجريبي وحفظ النسخة الاحتياطية في قاعدة البيانات السحابية. تحقق من الاتصال وحاول مجدداً.',
+      };
+    }
+  };
+
+  const handleRevertTrialMode = async (): Promise<{
+    ok: boolean;
+    error?: string;
+  }> => {
+    if (!hasAdminPermission(adminSessionRef.current, 'manage_seats')) {
+      return {
+        ok: false,
+        error: 'لا تملك صلاحية إدارة المقاعد والاختصاصات لاسترجاع المقاعد الأصلية.',
+      };
+    }
+    const prev = stateRef.current;
+    const summary = computeTrialSeatDiffs(
+      prev.specialties,
+      prev.settings.trialSeatsBackup
+    );
+    const log = makeLog(
+      'admin',
+      formatAdminActorName(adminSessionRef.current),
+      'TRIAL_MODE_REVERTED',
+      buildTrialAuditSummary('revert', summary)
+    );
+
+    try {
+      const res = await revertTrialSeatsModeInCloud(
+        prev.specialties,
+        prev.settings,
+        prev.tieResolutions,
+        prev.adminUsers ?? [],
+        log
+      );
+      setState((curr) => ({
+        ...curr,
+        specialties: res.restoredSpecialties,
+        settings: res.nextSettings,
+        auditLogs: [log, ...curr.auditLogs],
+      }));
+      setCloudStatus('connected');
+      setCloudStatusDetail('متصل لحظياً بقاعدة بيانات Cloud Firestore');
+      return { ok: true };
+    } catch (err) {
+      setCloudStatus('disconnected');
+      setCloudStatusDetail(
+        err instanceof Error
+          ? err.message
+          : 'تعذر استرجاع المقاعد الأصلية في Firestore'
+      );
+      return {
+        ok: false,
+        error:
+          err instanceof Error && err.message.includes('نسخة احتياطية')
+            ? err.message
+            : 'تعذر استرجاع المقاعد الأصلية في قاعدة البيانات السحابية. تحقق من الاتصال وحاول مجدداً.',
+      };
+    }
+  };
+
+  const handleApproveTrialMode = async (): Promise<{
+    ok: boolean;
+    error?: string;
+  }> => {
+    if (!hasAdminPermission(adminSessionRef.current, 'manage_seats')) {
+      return {
+        ok: false,
+        error: 'لا تملك صلاحية إدارة المقاعد والاختصاصات لاعتماد التعديل التجريبي.',
+      };
+    }
+    const prev = stateRef.current;
+    const summary = computeTrialSeatDiffs(
+      prev.specialties,
+      prev.settings.trialSeatsBackup
+    );
+    const log = makeLog(
+      'admin',
+      formatAdminActorName(adminSessionRef.current),
+      'TRIAL_MODE_APPROVED',
+      buildTrialAuditSummary('approve', summary)
+    );
+
+    try {
+      const nextSettings = await approveTrialSeatsModeInCloud(
+        prev.settings,
+        prev.tieResolutions,
+        prev.adminUsers ?? [],
+        log
+      );
+      setState((curr) => ({
+        ...curr,
+        settings: nextSettings,
+        auditLogs: [log, ...curr.auditLogs],
+      }));
+      setCloudStatus('connected');
+      setCloudStatusDetail('متصل لحظياً بقاعدة بيانات Cloud Firestore');
+      return { ok: true };
+    } catch (err) {
+      setCloudStatus('disconnected');
+      setCloudStatusDetail(
+        err instanceof Error
+          ? err.message
+          : 'تعذر اعتماد التعديل التجريبي في Firestore'
+      );
+      return {
+        ok: false,
+        error:
+          'تعذر اعتماد التعديل التجريبي نهائياً في قاعدة البيانات السحابية. تحقق من الاتصال وحاول مجدداً.',
+      };
+    }
   };
 
   const handleGenerateAllPasswords = () => {
@@ -1233,6 +1409,10 @@ export default function App() {
         cloudStatusDetail={cloudStatusDetail}
       />
 
+      {activeSection !== 'admin' && (
+        <TrialModePublicBanner isTrialMode={isTrialModeActive(state.settings)} />
+      )}
+
       <main className="no-print flex-1">
         {activeSection === 'public' && (
           <PublicResultsView
@@ -1288,6 +1468,9 @@ export default function App() {
             onResetTieResolution={handleResetTieResolution}
             onUpdateSpecialtySeats={handleUpdateSpecialtySeats}
             onToggleSpecialtyTag={handleToggleSpecialtyTag}
+            onStartTrialMode={handleStartTrialMode}
+            onRevertTrialMode={handleRevertTrialMode}
+            onApproveTrialMode={handleApproveTrialMode}
             onGenerateAllPasswords={handleGenerateAllPasswords}
             onSaveDoctor={handleSaveDoctor}
             onSetDoctorActiveStatus={handleSetDoctorActiveStatus}

@@ -36,6 +36,11 @@ import {
 } from '../utils/dangerZone';
 import { findMissingSeedDoctors } from '../utils/doctorSync';
 import { sortDoctorsByGpaDesc } from '../utils/doctorRanking';
+import {
+  buildTrialSeatsBackup,
+  restoreSpecialtiesFromBackup,
+  sanitizeTrialSeatsBackup,
+} from '../utils/trialSeatsMode';
 
 const COL_DOCTORS = 'doctors';
 const COL_SPECIALTIES = 'specialties';
@@ -117,9 +122,29 @@ function serializeSystemConfig(
     settings.adminPassword && settings.adminPassword.trim().length > 0
       ? settings.adminPassword.trim()
       : DEFAULT_ADMIN_PASSWORD;
+  const isTrialMode = Boolean(settings.isTrialMode);
+  const trialSeatsBackup = isTrialMode
+    ? sanitizeTrialSeatsBackup(settings.trialSeatsBackup)
+    : null;
+  const trialStartedAt = isTrialMode ? (settings.trialStartedAt ?? null) : null;
+  const trialStartedBy = isTrialMode ? (settings.trialStartedBy ?? null) : null;
+
+  const normalizedSettings: SystemSettings = {
+    ...settings,
+    adminPassword: effectiveAdminPassword,
+    isTrialMode,
+    trialSeatsBackup,
+    trialStartedAt,
+    trialStartedBy,
+  };
+
   return {
     adminPassword: effectiveAdminPassword,
-    settings: { ...settings, adminPassword: effectiveAdminPassword },
+    isTrialMode,
+    trialSeatsBackup,
+    trialStartedAt,
+    trialStartedBy,
+    settings: normalizedSettings,
     tieResolutions: { ...tieResolutions },
     adminUsers: adminUsers.map(serializeAdminUser),
     updatedAt: new Date().toISOString(),
@@ -399,17 +424,40 @@ export function subscribeToFirestoreState(
       if (!snapshot.exists()) return;
       const data = snapshot.data() as {
         adminPassword?: unknown;
+        isTrialMode?: unknown;
+        trialSeatsBackup?: unknown;
+        trialStartedAt?: unknown;
+        trialStartedBy?: unknown;
         settings?: SystemSettings;
         tieResolutions?: Record<string, string[]>;
         adminUsers?: unknown;
       };
       const resolvedAdminPassword = resolveAdminPasswordFromDoc(data);
       const adminUsers = sanitizeAdminUsersFromFirestore(data.adminUsers);
+      const resolvedTrialMode = Boolean(
+        data.isTrialMode ?? data.settings?.isTrialMode ?? false
+      );
+      const resolvedTrialBackup = resolvedTrialMode
+        ? sanitizeTrialSeatsBackup(
+            data.trialSeatsBackup ?? data.settings?.trialSeatsBackup
+          )
+        : null;
+      const resolvedTrialStartedAt = resolvedTrialMode
+        ? String(data.trialStartedAt ?? data.settings?.trialStartedAt ?? '') || null
+        : null;
+      const resolvedTrialStartedBy = resolvedTrialMode
+        ? String(data.trialStartedBy ?? data.settings?.trialStartedBy ?? '') || null
+        : null;
+
       if (data.settings) {
         callbacks.onSystemConfigSnapshot(
           {
             ...data.settings,
             adminPassword: resolvedAdminPassword,
+            isTrialMode: resolvedTrialMode,
+            trialSeatsBackup: resolvedTrialBackup,
+            trialStartedAt: resolvedTrialStartedAt,
+            trialStartedBy: resolvedTrialStartedBy,
           },
           data.tieResolutions ?? {},
           adminUsers
@@ -762,6 +810,296 @@ export async function updateSpecialtyInCloud(
       error,
       OperationType.UPDATE,
       `${COL_SPECIALTIES}/${specialty.id}`
+    );
+    throw error;
+  }
+}
+
+export interface StartTrialModeCloudResult {
+  nextSettings: SystemSettings;
+  backupUsed: Record<string, number>;
+  preservedExistingBackup: boolean;
+}
+
+/**
+ * Activates Live Trial Mode for specialty seats in Firestore `system/config`.
+ * If a valid backup already exists for an active trial, it is preserved rather than overwritten.
+ */
+export async function startTrialSeatsModeInCloud(
+  specialties: Specialty[],
+  currentSettings: SystemSettings,
+  tieResolutions: Record<string, string[]>,
+  adminUsers: AdminUser[],
+  actorName: string,
+  log: AuditLogEntry
+): Promise<StartTrialModeCloudResult> {
+  try {
+    const systemRef = doc(db, COL_SYSTEM, DOC_SYSTEM_CONFIG);
+    const [systemSnap, specsSnap] = await Promise.all([
+      getDocFromServer(systemRef),
+      getDocsFromServer(collection(db, COL_SPECIALTIES)),
+    ]);
+
+    const existingData = systemSnap.exists() ? systemSnap.data() : null;
+    const existingTrialActive = Boolean(
+      existingData?.isTrialMode ?? existingData?.settings?.isTrialMode ?? false
+    );
+    const existingBackup = existingTrialActive
+      ? sanitizeTrialSeatsBackup(
+          existingData?.trialSeatsBackup ?? existingData?.settings?.trialSeatsBackup
+        )
+      : null;
+
+    const authoritativeSpecs: Specialty[] = !specsSnap.empty
+      ? specsSnap.docs.map((d) => d.data() as Specialty)
+      : specialties;
+
+    const backupUsed = existingBackup ?? buildTrialSeatsBackup(authoritativeSpecs);
+    const preservedExistingBackup = Boolean(existingBackup);
+    const startedAt =
+      (existingTrialActive
+        ? String(
+            existingData?.trialStartedAt ??
+              existingData?.settings?.trialStartedAt ??
+              ''
+          )
+        : '') || new Date().toISOString();
+    const startedBy =
+      (existingTrialActive
+        ? String(
+            existingData?.trialStartedBy ??
+              existingData?.settings?.trialStartedBy ??
+              ''
+          )
+        : '') || actorName;
+
+    const preservedPassword = systemSnap.exists()
+      ? resolveAdminPasswordFromDoc(systemSnap.data())
+      : resolveAdminPasswordFromDoc({ settings: currentSettings });
+
+    const nextSettings: SystemSettings = {
+      ...currentSettings,
+      adminPassword: preservedPassword,
+      isTrialMode: true,
+      trialSeatsBackup: backupUsed,
+      trialStartedAt: startedAt,
+      trialStartedBy: startedBy,
+    };
+
+    const ops: BatchOp[] = [
+      systemSnap.exists()
+        ? {
+            type: 'update',
+            ref: systemRef,
+            data: {
+              isTrialMode: true,
+              trialSeatsBackup: backupUsed,
+              trialStartedAt: startedAt,
+              trialStartedBy: startedBy,
+              settings: nextSettings,
+              updatedAt: new Date().toISOString(),
+            },
+          }
+        : {
+            type: 'set',
+            ref: systemRef,
+            data: serializeSystemConfig(nextSettings, tieResolutions, adminUsers),
+          },
+      {
+        type: 'set',
+        ref: doc(db, COL_AUDIT_LOGS, log.id),
+        data: serializeAuditLog(log),
+      },
+    ];
+
+    await commitBatchInChunks(ops);
+
+    return {
+      nextSettings,
+      backupUsed,
+      preservedExistingBackup,
+    };
+  } catch (error) {
+    logFirestoreError(
+      error,
+      OperationType.UPDATE,
+      `${COL_SYSTEM}/${DOC_SYSTEM_CONFIG}:trialStart`
+    );
+    throw error;
+  }
+}
+
+export interface RevertTrialModeCloudResult {
+  restoredSpecialties: Specialty[];
+  nextSettings: SystemSettings;
+}
+
+/**
+ * Cancels Live Trial Mode and restores every specialty's original seats from `trialSeatsBackup`
+ * via atomic Firestore batch updates (never calling deleteDoc), then clears the temporary backup.
+ */
+export async function revertTrialSeatsModeInCloud(
+  specialties: Specialty[],
+  currentSettings: SystemSettings,
+  tieResolutions: Record<string, string[]>,
+  adminUsers: AdminUser[],
+  log: AuditLogEntry
+): Promise<RevertTrialModeCloudResult> {
+  try {
+    const systemRef = doc(db, COL_SYSTEM, DOC_SYSTEM_CONFIG);
+    const [systemSnap, specsSnap] = await Promise.all([
+      getDocFromServer(systemRef),
+      getDocsFromServer(collection(db, COL_SPECIALTIES)),
+    ]);
+
+    const cloudBackup = systemSnap.exists()
+      ? sanitizeTrialSeatsBackup(
+          systemSnap.data()?.trialSeatsBackup ??
+            systemSnap.data()?.settings?.trialSeatsBackup
+        )
+      : null;
+    const effectiveBackup =
+      cloudBackup ?? sanitizeTrialSeatsBackup(currentSettings.trialSeatsBackup);
+
+    if (!effectiveBackup) {
+      throw new Error('لم يتم العثور على نسخة احتياطية للمقاعد الأصلية في قاعدة البيانات.');
+    }
+
+    const existingSpecIds = new Set(specsSnap.docs.map((d) => d.id));
+    const restoredSpecialties = restoreSpecialtiesFromBackup(
+      specialties,
+      effectiveBackup
+    );
+
+    const preservedPassword = systemSnap.exists()
+      ? resolveAdminPasswordFromDoc(systemSnap.data())
+      : resolveAdminPasswordFromDoc({ settings: currentSettings });
+
+    const nextSettings: SystemSettings = {
+      ...currentSettings,
+      adminPassword: preservedPassword,
+      isTrialMode: false,
+      trialSeatsBackup: null,
+      trialStartedAt: null,
+      trialStartedBy: null,
+    };
+
+    const ops: BatchOp[] = restoredSpecialties.map((spec) =>
+      existingSpecIds.has(spec.id)
+        ? {
+            type: 'update',
+            ref: doc(db, COL_SPECIALTIES, spec.id),
+            data: { seats: spec.seats },
+          }
+        : {
+            type: 'set',
+            ref: doc(db, COL_SPECIALTIES, spec.id),
+            data: serializeSpecialty(spec),
+          }
+    );
+
+    ops.push(
+      systemSnap.exists()
+        ? {
+            type: 'update',
+            ref: systemRef,
+            data: {
+              isTrialMode: false,
+              trialSeatsBackup: null,
+              trialStartedAt: null,
+              trialStartedBy: null,
+              settings: nextSettings,
+              updatedAt: new Date().toISOString(),
+            },
+          }
+        : {
+            type: 'set',
+            ref: systemRef,
+            data: serializeSystemConfig(nextSettings, tieResolutions, adminUsers),
+          }
+    );
+
+    ops.push({
+      type: 'set',
+      ref: doc(db, COL_AUDIT_LOGS, log.id),
+      data: serializeAuditLog(log),
+    });
+
+    await commitBatchInChunks(ops);
+
+    return {
+      restoredSpecialties,
+      nextSettings,
+    };
+  } catch (error) {
+    logFirestoreError(
+      error,
+      OperationType.UPDATE,
+      `${COL_SYSTEM}/${DOC_SYSTEM_CONFIG}:trialRevert`
+    );
+    throw error;
+  }
+}
+
+/**
+ * Permanently approves the current trial specialty seats as the official configuration,
+ * turns off `isTrialMode`, clears `trialSeatsBackup`, and records an audit log entry.
+ */
+export async function approveTrialSeatsModeInCloud(
+  currentSettings: SystemSettings,
+  tieResolutions: Record<string, string[]>,
+  adminUsers: AdminUser[],
+  log: AuditLogEntry
+): Promise<SystemSettings> {
+  try {
+    const systemRef = doc(db, COL_SYSTEM, DOC_SYSTEM_CONFIG);
+    const systemSnap = await getDocFromServer(systemRef);
+    const preservedPassword = systemSnap.exists()
+      ? resolveAdminPasswordFromDoc(systemSnap.data())
+      : resolveAdminPasswordFromDoc({ settings: currentSettings });
+
+    const nextSettings: SystemSettings = {
+      ...currentSettings,
+      adminPassword: preservedPassword,
+      isTrialMode: false,
+      trialSeatsBackup: null,
+      trialStartedAt: null,
+      trialStartedBy: null,
+    };
+
+    const ops: BatchOp[] = [
+      systemSnap.exists()
+        ? {
+            type: 'update',
+            ref: systemRef,
+            data: {
+              isTrialMode: false,
+              trialSeatsBackup: null,
+              trialStartedAt: null,
+              trialStartedBy: null,
+              settings: nextSettings,
+              updatedAt: new Date().toISOString(),
+            },
+          }
+        : {
+            type: 'set',
+            ref: systemRef,
+            data: serializeSystemConfig(nextSettings, tieResolutions, adminUsers),
+          },
+      {
+        type: 'set',
+        ref: doc(db, COL_AUDIT_LOGS, log.id),
+        data: serializeAuditLog(log),
+      },
+    ];
+
+    await commitBatchInChunks(ops);
+    return nextSettings;
+  } catch (error) {
+    logFirestoreError(
+      error,
+      OperationType.UPDATE,
+      `${COL_SYSTEM}/${DOC_SYSTEM_CONFIG}:trialApprove`
     );
     throw error;
   }

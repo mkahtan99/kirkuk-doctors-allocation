@@ -90,6 +90,9 @@ export interface AuditLogEntry {
     | 'DOCTOR_SAVED'
     | 'DOCTOR_DEACTIVATED'
     | 'DOCTOR_REACTIVATED'
+    | 'TRIAL_MODE_STARTED'
+    | 'TRIAL_MODE_REVERTED'
+    | 'TRIAL_MODE_APPROVED'
     | 'DATA_IMPORTED'
     | 'DATA_EXPORTED'
     | 'SYSTEM_RESET'
@@ -136,6 +139,10 @@ export interface SystemSettings {
   showTagsPublicly: boolean;
   adminPassword: string;
   finalizedAt: string | null;
+  isTrialMode?: boolean;
+  trialSeatsBackup?: Record<string, number> | null;
+  trialStartedAt?: string | null;
+  trialStartedBy?: string | null;
 }
 
 export interface SystemState {

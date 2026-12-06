@@ -26,6 +26,7 @@ import {
   UserCog,
   UserX,
   UserCheck,
+  FlaskConical,
 } from 'lucide-react';
 import {
   ALL_SPECIALTY_TAGS,
@@ -53,6 +54,7 @@ import { JsonPasteModal } from './JsonPasteModal';
 import { TestSuitePanel } from './TestSuitePanel';
 import { DangerZonePanel } from './DangerZonePanel';
 import { AdminUsersPanel } from './AdminUsersPanel';
+import { TrialModalAction, TrialSeatsModal } from './TrialSeatsModal';
 import { SeedCloudResult, SyncMissingDoctorsResult } from '../services/firestoreService';
 import { validateAdminPasswordChange } from '../utils/adminAuth';
 import { DangerResetMode } from '../utils/dangerZone';
@@ -73,6 +75,10 @@ import {
   hasAdminPermission,
   isMainAdminSession,
 } from '../utils/adminRbac';
+import {
+  computeTrialSeatDiffs,
+  isTrialModeActive,
+} from '../utils/trialSeatsMode';
 
 interface AdminDashboardViewProps {
   state: SystemState;
@@ -106,6 +112,13 @@ interface AdminDashboardViewProps {
   onResetTieResolution: (conflictId: string) => void;
   onUpdateSpecialtySeats: (specId: string, seats: number) => void;
   onToggleSpecialtyTag: (specId: string, tag: SpecialtyTag) => void;
+  onStartTrialMode: () => Promise<{
+    ok: boolean;
+    error?: string;
+    preservedExistingBackup?: boolean;
+  }>;
+  onRevertTrialMode: () => Promise<{ ok: boolean; error?: string }>;
+  onApproveTrialMode: () => Promise<{ ok: boolean; error?: string }>;
   onGenerateAllPasswords: () => void;
   onSaveDoctor: (doctor: Doctor, isNew: boolean) => void;
   onSetDoctorActiveStatus: (
@@ -158,6 +171,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   onResetTieResolution,
   onUpdateSpecialtySeats,
   onToggleSpecialtyTag,
+  onStartTrialMode,
+  onRevertTrialMode,
+  onApproveTrialMode,
   onGenerateAllPasswords,
   onSaveDoctor,
   onSetDoctorActiveStatus,
@@ -211,6 +227,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [isJsonModalOpen, setIsJsonModalOpen] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const [confirmRegenPass, setConfirmRegenPass] = useState(false);
+  const [isStartingTrial, setIsStartingTrial] = useState(false);
+  const [trialModalAction, setTrialModalAction] = useState<TrialModalAction>(null);
   const [statusNotice, setStatusNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // Audit log filter
@@ -242,6 +260,16 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const specialtyMap = useMemo(
     () => new Map(state.specialties.map((s) => [s.id, s])),
     [state.specialties]
+  );
+
+  const isTrialMode = isTrialModeActive(state.settings);
+  const trialSummary = useMemo(
+    () => computeTrialSeatDiffs(state.specialties, state.settings.trialSeatsBackup),
+    [state.specialties, state.settings.trialSeatsBackup]
+  );
+  const trialDiffBySpecId = useMemo(
+    () => new Map(trialSummary.diffs.map((d) => [d.specialtyId, d])),
+    [trialSummary.diffs]
   );
 
   const isMainAdmin = isMainAdminSession(adminSession);
@@ -660,7 +688,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           ? `الأطباء وكلمات المرور (${activeDoctorsList.length} نشط · ${inactiveDoctorsList.length} معطّل)`
           : `الأطباء وكلمات المرور (${activeDoctorsList.length})`,
     },
-    { key: 'specialties', label: `الاختصاصات والمقاعد (${state.specialties.length})` },
+    {
+      key: 'specialties',
+      label: isTrialMode
+        ? `الاختصاصات والمقاعد (${state.specialties.length} · تجريبي)`
+        : `الاختصاصات والمقاعد (${state.specialties.length})`,
+    },
     { key: 'reports', label: `التقارير وسجل التدقيق (${state.auditLogs.length})` },
     { key: 'testsuite', label: 'فحص النظام الآلي (Test Suite)' },
     ...(canManageAdmins
@@ -745,6 +778,72 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           </button>
         ))}
       </div>
+
+      {isTrialMode && (
+        <div
+          role="status"
+          data-testid="admin-trial-mode-banner"
+          className="rounded-xl border-2 border-amber-400 bg-amber-50 p-4 sm:p-5 space-y-3"
+        >
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-amber-200/80 text-amber-900">
+                <FlaskConical className="h-5 w-5" />
+              </div>
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="font-display text-sm sm:text-base font-bold text-amber-950">
+                    الوضع التجريبي المباشر للمقاعد مُفعّل حالياً
+                  </h2>
+                  <span className="rounded-md border border-amber-300 bg-white px-2 py-0.5 font-mono-tabular text-[11px] font-bold text-amber-900">
+                    {trialSummary.changedCount} اختصاصاً مُعدّلاً · {trialSummary.totalOriginalSeats} ← {trialSummary.totalCurrentSeats} مقعداً
+                  </span>
+                </div>
+                <p className="text-xs text-amber-900 leading-relaxed">
+                  أي تعديل في أعداد المقاعد ينعكس لحظياً في الموقع الحي للأطباء والزوار. المقاعد
+                  الأصلية محفوظة في النسخة الاحتياطية ويمكنك استرجاعها أو اعتمادها نهائياً في أي
+                  وقت.
+                  {state.settings.trialStartedBy && (
+                    <span className="mr-1 font-semibold">
+                      (بدأها: {state.settings.trialStartedBy})
+                    </span>
+                  )}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {activeTab !== 'specialties' && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('specialties')}
+                  className="rounded-lg border border-amber-400 bg-white px-3 py-2 text-xs font-semibold text-amber-950 hover:bg-amber-100 whitespace-nowrap"
+                >
+                  الانتقال لتعديل المقاعد
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={!canManageSeats}
+                onClick={() => setTrialModalAction('revert')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-600 bg-amber-700 px-3 py-2 text-xs font-semibold text-white hover:bg-amber-800 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>إلغاء الوضع التجريبي واسترجاع المقاعد الأصلية</span>
+              </button>
+              <button
+                type="button"
+                disabled={!canManageSeats}
+                onClick={() => setTrialModalAction('approve')}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                <span>اعتماد التعديل التجريبي نهائياً</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {statusNotice && (
         <div
@@ -1765,6 +1864,152 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             </div>
           )}
 
+          {/* Live Trial Seats Mode Control Card */}
+          <section
+            data-testid="trial-seats-control-card"
+            className={`rounded-xl border p-5 space-y-4 ${
+              isTrialMode
+                ? 'border-amber-300 bg-amber-50/50'
+                : 'border-teal-200 bg-white'
+            }`}
+          >
+            <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+              <div className="flex items-start gap-3">
+                <div
+                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ${
+                    isTrialMode
+                      ? 'bg-amber-200/80 text-amber-900'
+                      : 'bg-teal-50 text-teal-800 border border-teal-200'
+                  }`}
+                >
+                  <FlaskConical className="h-5 w-5" />
+                </div>
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="font-display text-base font-bold text-slate-900">
+                      الوضع التجريبي المباشر للمقاعد
+                    </h2>
+                    <span
+                      className={`rounded-md px-2 py-0.5 text-[11px] font-bold ${
+                        isTrialMode
+                          ? 'bg-amber-200 text-amber-950'
+                          : 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
+                      {isTrialMode ? 'مُفعّل على الموقع الحي' : 'غير مُفعّل (الوضع الرسمي)'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-600 leading-relaxed max-w-2xl">
+                    {isTrialMode
+                      ? 'النسخة الاحتياطية للمقاعد الأصلية محفوظة بأمان في قاعدة البيانات. أي تعديل تجريه على أعداد المقاعد أدناه يظهر فوراً للأطباء والزوار مع إمكانية التراجع الكامل أو الاعتماد النهائي.'
+                      : 'عند تفعيل الوضع التجريبي المباشر، يحفظ النظام تلقائياً نسخة احتياطية لأعداد المقاعد الأصلية (الـ 32 اختصاصاً)، ثم تتيح لك تجربة تعديل المقاعد ومشاهدة أثرها الفوري لدى الأطباء والزوار مع إمكانية إلغائها أو اعتمادها نهائياً.'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                {!isTrialMode ? (
+                  <button
+                    type="button"
+                    data-testid="start-trial-seats-btn"
+                    disabled={!canManageSeats || isStartingTrial}
+                    onClick={async () => {
+                      setIsStartingTrial(true);
+                      try {
+                        const res = await onStartTrialMode();
+                        if (res.ok) {
+                          setStatusNotice({
+                            type: 'success',
+                            text: res.preservedExistingBackup
+                              ? 'الوضع التجريبي المباشر للمقاعد مُفعّل بالفعل مع الاحتفاظ بالنسخة الاحتياطية الأصلية.'
+                              : 'تم تفعيل الوضع التجريبي المباشر للمقاعد وحفظ نسخة احتياطية للمقاعد الأصلية بنجاح. أي تعديل على المقاعد سيظهر فوراً للجميع.',
+                          });
+                        } else {
+                          setStatusNotice({
+                            type: 'error',
+                            text: res.error ?? 'تعذر تفعيل الوضع التجريبي للمقاعد.',
+                          });
+                        }
+                      } finally {
+                        setIsStartingTrial(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-2 rounded-lg bg-teal-800 px-4 py-2.5 text-xs font-semibold text-white hover:bg-teal-900 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap"
+                  >
+                    <FlaskConical className="h-4 w-4" />
+                    <span>
+                      {isStartingTrial
+                        ? 'جارٍ حفظ النسخة الاحتياطية وتفعيل التجربة...'
+                        : 'تفعيل الوضع التجريبي المباشر للمقاعد'}
+                    </span>
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      data-testid="open-trial-revert-btn"
+                      disabled={!canManageSeats}
+                      onClick={() => setTrialModalAction('revert')}
+                      className="inline-flex items-center gap-2 rounded-lg bg-amber-700 px-4 py-2.5 text-xs font-semibold text-white hover:bg-amber-800 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap"
+                    >
+                      <RotateCcw className="h-4 w-4" />
+                      <span>إلغاء الوضع التجريبي واسترجاع المقاعد الأصلية</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="open-trial-approve-btn"
+                      disabled={!canManageSeats}
+                      onClick={() => setTrialModalAction('approve')}
+                      className="inline-flex items-center gap-2 rounded-lg bg-emerald-700 px-4 py-2.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap"
+                    >
+                      <CheckCircle2 className="h-4 w-4" />
+                      <span>اعتماد التعديل التجريبي نهائياً</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {isTrialMode && (
+              <div className="grid grid-cols-2 gap-3 border-t border-amber-200 pt-3.5 sm:grid-cols-4">
+                <div className="rounded-lg border border-amber-200 bg-white px-3.5 py-2.5">
+                  <p className="text-[11px] font-medium text-slate-500">المقاعد الأصلية المحفوظة</p>
+                  <p className="font-mono-tabular mt-0.5 text-base font-bold text-slate-900">
+                    {trialSummary.totalOriginalSeats}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-amber-200 bg-white px-3.5 py-2.5">
+                  <p className="text-[11px] font-medium text-slate-500">المقاعد التجريبية الحالية</p>
+                  <p className="font-mono-tabular mt-0.5 text-base font-bold text-teal-800">
+                    {trialSummary.totalCurrentSeats}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-amber-200 bg-white px-3.5 py-2.5">
+                  <p className="text-[11px] font-medium text-slate-500">صافي التغيير</p>
+                  <p
+                    className={`font-mono-tabular mt-0.5 text-base font-bold ${
+                      trialSummary.totalDelta > 0
+                        ? 'text-emerald-700'
+                        : trialSummary.totalDelta < 0
+                          ? 'text-red-700'
+                          : 'text-slate-700'
+                    }`}
+                  >
+                    {trialSummary.totalDelta > 0
+                      ? `+${trialSummary.totalDelta}`
+                      : trialSummary.totalDelta}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-amber-200 bg-white px-3.5 py-2.5">
+                  <p className="text-[11px] font-medium text-slate-500">الاختصاصات المعدّلة</p>
+                  <p className="font-mono-tabular mt-0.5 text-base font-bold text-amber-800">
+                    {trialSummary.changedCount} / {state.specialties.length}
+                  </p>
+                </div>
+              </div>
+            )}
+          </section>
+
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-5 py-4">
             <div>
               <h2 className="font-display text-base font-bold text-slate-900">
@@ -1805,13 +2050,30 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     const filled = (allocation.bySpecialtyId[spec.id] || []).length;
                     const rem = allocation.remainingSeatsBySpecialty[spec.id] ?? 0;
                     const held = allocation.heldSeatsBySpecialty[spec.id] ?? 0;
+                    const trialDiff = isTrialMode ? trialDiffBySpecId.get(spec.id) : undefined;
 
                     return (
-                      <tr key={spec.id} className="hover:bg-slate-50">
+                      <tr
+                        key={spec.id}
+                        className={
+                          trialDiff
+                            ? 'bg-amber-50/45 hover:bg-amber-50/80'
+                            : 'hover:bg-slate-50'
+                        }
+                      >
                         <td className="px-3 py-2.5 font-mono-tabular text-slate-500">
                           {String(spec.order).padStart(2, '0')}
                         </td>
-                        <td className="px-3 py-2.5 font-semibold text-slate-900">{spec.name}</td>
+                        <td className="px-3 py-2.5 font-semibold text-slate-900">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span>{spec.name}</span>
+                            {trialDiff && (
+                              <span className="rounded border border-amber-300 bg-amber-100/80 px-1.5 py-0.5 font-mono-tabular text-[10px] font-bold text-amber-950">
+                                الأصل: {trialDiff.originalSeats} ({trialDiff.delta > 0 ? `+${trialDiff.delta}` : trialDiff.delta})
+                              </span>
+                            )}
+                          </div>
+                        </td>
                         <td className="px-3 py-2.5">
                           <div className="inline-flex items-center gap-1.5">
                             <button
@@ -1835,7 +2097,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                                 const val = Math.max(0, Math.floor(Number(e.target.value) || 0));
                                 onUpdateSpecialtySeats(spec.id, val);
                               }}
-                              className="w-16 rounded border border-slate-300 px-2 py-1 text-center font-mono-tabular text-xs font-bold text-slate-900 disabled:bg-slate-100 disabled:text-slate-500"
+                              className={`w-16 rounded border px-2 py-1 text-center font-mono-tabular text-xs font-bold disabled:bg-slate-100 disabled:text-slate-500 ${
+                                trialDiff
+                                  ? 'border-amber-400 bg-amber-50 text-amber-950'
+                                  : 'border-slate-300 text-slate-900'
+                              }`}
                             />
                             <button
                               type="button"
@@ -2128,6 +2394,28 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             type: 'success',
             text: `تم استيراد ${docs.length} طبيباً من JSON وتحديث التوزيع العام فوراً.`,
           });
+        }}
+      />
+
+      <TrialSeatsModal
+        action={trialModalAction}
+        summary={trialSummary}
+        onClose={() => setTrialModalAction(null)}
+        onConfirm={async (action) => {
+          const res =
+            action === 'revert'
+              ? await onRevertTrialMode()
+              : await onApproveTrialMode();
+          if (res.ok) {
+            setStatusNotice({
+              type: 'success',
+              text:
+                action === 'revert'
+                  ? 'تم إلغاء الوضع التجريبي واسترجاع جميع المقاعد الأصلية للـ 32 اختصاصاً وتحديث النتائج الحية للجميع.'
+                  : 'تم اعتماد أعداد المقاعد التجريبية نهائياً كأعداد رسمية وإغلاق الوضع التجريبي بنجاح.',
+            });
+          }
+          return res;
         }}
       />
     </div>
