@@ -39,14 +39,16 @@ const SAMPLE_USERS: AdminUser[] = [
   },
 ];
 
-test('main admin session holds all 8 permissions including reset_system and manage_admins', () => {
+test('main admin session holds all 10 permissions including edit_min_preferences, view_doctor_preferences, reset_system, and manage_admins', () => {
   const mainSession = createMainAdminSession();
   assert.equal(isMainAdminSession(mainSession), true);
-  assert.equal(ADMIN_PERMISSION_META.length, 8);
-  assert.equal(ALL_ADMIN_PERMISSIONS.length, 8);
+  assert.equal(ADMIN_PERMISSION_META.length, 10);
+  assert.equal(ALL_ADMIN_PERMISSIONS.length, 10);
   for (const perm of ALL_ADMIN_PERMISSIONS) {
     assert.equal(hasAdminPermission(mainSession, perm), true);
   }
+  assert.equal(hasAdminPermission(mainSession, 'edit_min_preferences'), true);
+  assert.equal(hasAdminPermission(mainSession, 'view_doctor_preferences'), true);
   assert.equal(formatAdminActorName(mainSession), 'المدير الرئيسي');
 });
 
@@ -58,6 +60,8 @@ test('sub-admin authentication checks active status, password, and preserves exa
     assert.equal(hasAdminPermission(okRes.session, 'manage_seats'), true);
     assert.equal(hasAdminPermission(okRes.session, 'resolve_ties'), true);
     assert.equal(hasAdminPermission(okRes.session, 'manage_doctors'), false);
+    assert.equal(hasAdminPermission(okRes.session, 'edit_min_preferences'), false);
+    assert.equal(hasAdminPermission(okRes.session, 'view_doctor_preferences'), false);
     assert.equal(hasAdminPermission(okRes.session, 'reset_system'), false);
     assert.equal(hasAdminPermission(okRes.session, 'manage_admins'), false);
     assert.equal(

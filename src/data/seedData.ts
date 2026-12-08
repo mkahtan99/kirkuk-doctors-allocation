@@ -256,6 +256,7 @@ export function createInitialSystemState(): SystemState {
       showTagsPublicly: true,
       adminPassword: 'admin',
       finalizedAt: null,
+      minPreferences: 10,
     },
     adminUsers: [],
     auditLogs: [...INITIAL_AUDIT_LOGS],

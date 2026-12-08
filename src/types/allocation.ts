@@ -93,6 +93,7 @@ export interface AuditLogEntry {
     | 'TRIAL_MODE_STARTED'
     | 'TRIAL_MODE_REVERTED'
     | 'TRIAL_MODE_APPROVED'
+    | 'MIN_PREFERENCES_UPDATED'
     | 'DATA_IMPORTED'
     | 'DATA_EXPORTED'
     | 'SYSTEM_RESET'
@@ -109,6 +110,8 @@ export type AdminPermission =
   | 'resolve_ties'
   | 'approve_results'
   | 'view_audit_logs'
+  | 'edit_min_preferences'
+  | 'view_doctor_preferences'
   | 'reset_system'
   | 'manage_admins';
 
@@ -139,6 +142,7 @@ export interface SystemSettings {
   showTagsPublicly: boolean;
   adminPassword: string;
   finalizedAt: string | null;
+  minPreferences?: number;
   isTrialMode?: boolean;
   trialSeatsBackup?: Record<string, number> | null;
   trialStartedAt?: string | null;

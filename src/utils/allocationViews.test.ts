@@ -3,10 +3,14 @@ import assert from 'node:assert/strict';
 import { runGlobalAllocation } from '../engine/allocator';
 import { Doctor, Specialty } from '../types/allocation';
 import {
+  buildMinPreferencesAuditSummary,
   canSubmitDoctorPreferences,
+  formatArabicSpecialtiesLabel,
   getCompletedDoctorsSorted,
   getPendingDoctorsSorted,
   MIN_DOCTOR_PREFERENCES,
+  resolveMinPreferences,
+  validateMinPreferencesInput,
 } from './allocationViews';
 
 function makeSpec(id: string, order: number, name: string, seats: number): Specialty {
@@ -106,12 +110,49 @@ test('getPendingDoctorsSorted returns unsubmitted doctors sorted descending by G
   assert.equal(byGpa.filteredPending[0].id, 'd5');
 });
 
-test('enforces minimum 10 specialties before allowing preference submission', () => {
+test('enforces minimum 10 specialties by default and supports dynamic admin minPreferences (1..32)', () => {
   assert.equal(MIN_DOCTOR_PREFERENCES, 10);
+  assert.equal(resolveMinPreferences(undefined), 10);
+  assert.equal(resolveMinPreferences(0), 10);
+  assert.equal(resolveMinPreferences(33), 10);
+  assert.equal(resolveMinPreferences(12), 12);
+  assert.equal(resolveMinPreferences(1), 1);
+  assert.equal(resolveMinPreferences(32), 32);
+
   assert.equal(canSubmitDoctorPreferences([]), false);
   assert.equal(canSubmitDoctorPreferences(['s1', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9']), false);
   assert.equal(
     canSubmitDoctorPreferences(['s1', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9', 's10']),
     true
   );
+
+  // Dynamic thresholds
+  assert.equal(canSubmitDoctorPreferences(['s1', 's2', 's3'], 5), false);
+  assert.equal(canSubmitDoctorPreferences(['s1', 's2', 's3', 's4', 's5'], 5), true);
+  assert.equal(
+    canSubmitDoctorPreferences(
+      Array.from({ length: 11 }, (_, i) => `s${i + 1}`),
+      12
+    ),
+    false
+  );
+  assert.equal(
+    canSubmitDoctorPreferences(
+      Array.from({ length: 12 }, (_, i) => `s${i + 1}`),
+      12
+    ),
+    true
+  );
+
+  assert.equal(validateMinPreferencesInput('').valid, false);
+  assert.equal(validateMinPreferencesInput('0').valid, false);
+  assert.equal(validateMinPreferencesInput('33').valid, false);
+  assert.equal(validateMinPreferencesInput('5.5').valid, false);
+  assert.deepEqual(validateMinPreferencesInput('15'), { valid: true, value: 15 });
+
+  assert.equal(formatArabicSpecialtiesLabel(1), 'اختصاص واحد');
+  assert.equal(formatArabicSpecialtiesLabel(2), 'اختصاصين');
+  assert.equal(formatArabicSpecialtiesLabel(10), '10 اختصاصات');
+  assert.equal(formatArabicSpecialtiesLabel(12), '12 اختصاصاً');
+  assert.match(buildMinPreferencesAuditSummary(10, 12), /10.*12/);
 });

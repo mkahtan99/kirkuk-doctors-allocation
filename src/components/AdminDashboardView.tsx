@@ -27,6 +27,7 @@ import {
   UserX,
   UserCheck,
   FlaskConical,
+  ListChecks,
 } from 'lucide-react';
 import {
   ALL_SPECIALTY_TAGS,
@@ -79,6 +80,12 @@ import {
   computeTrialSeatDiffs,
   isTrialModeActive,
 } from '../utils/trialSeatsMode';
+import {
+  MAX_DOCTOR_PREFERENCES,
+  MIN_ALLOWED_PREFERENCES,
+  resolveMinPreferences,
+  validateMinPreferencesInput,
+} from '../utils/allocationViews';
 
 interface AdminDashboardViewProps {
   state: SystemState;
@@ -119,6 +126,10 @@ interface AdminDashboardViewProps {
   }>;
   onRevertTrialMode: () => Promise<{ ok: boolean; error?: string }>;
   onApproveTrialMode: () => Promise<{ ok: boolean; error?: string }>;
+  onUpdateMinPreferences: (
+    nextMin: number
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onInspectDoctor: (doctor: Doctor) => void;
   onGenerateAllPasswords: () => void;
   onSaveDoctor: (doctor: Doctor, isNew: boolean) => void;
   onSetDoctorActiveStatus: (
@@ -174,6 +185,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   onStartTrialMode,
   onRevertTrialMode,
   onApproveTrialMode,
+  onUpdateMinPreferences,
+  onInspectDoctor,
   onGenerateAllPasswords,
   onSaveDoctor,
   onSetDoctorActiveStatus,
@@ -229,6 +242,14 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [confirmRegenPass, setConfirmRegenPass] = useState(false);
   const [isStartingTrial, setIsStartingTrial] = useState(false);
   const [trialModalAction, setTrialModalAction] = useState<TrialModalAction>(null);
+  const [minPrefsInput, setMinPrefsInput] = useState<string>(() =>
+    String(resolveMinPreferences(state.settings.minPreferences))
+  );
+  const [isSavingMinPrefs, setIsSavingMinPrefs] = useState(false);
+  const [minPrefsNotice, setMinPrefsNotice] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
   const [statusNotice, setStatusNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // Audit log filter
@@ -278,9 +299,18 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const canResolveTies = hasAdminPermission(adminSession, 'resolve_ties');
   const canApproveResults = hasAdminPermission(adminSession, 'approve_results');
   const canViewAuditLogs = hasAdminPermission(adminSession, 'view_audit_logs');
+  const canEditMinPreferences = hasAdminPermission(adminSession, 'edit_min_preferences');
+  const canViewDoctorPreferences = hasAdminPermission(adminSession, 'view_doctor_preferences');
   const canResetSystem = hasAdminPermission(adminSession, 'reset_system');
   const canManageAdmins = hasAdminPermission(adminSession, 'manage_admins');
   const canToggleTags = canApproveResults || canManageSeats;
+
+  const currentMinPreferences = resolveMinPreferences(state.settings.minPreferences);
+
+  // Sync local minPreferences input when Firestore updates remotely
+  useEffect(() => {
+    setMinPrefsInput(String(currentMinPreferences));
+  }, [currentMinPreferences]);
 
   // Keep active tab valid if permissions change live or on logout
   useEffect(() => {
@@ -972,6 +1002,174 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             </div>
           </div>
 
+          {/* Dynamic Min Preferences Card */}
+          <section
+            data-testid="admin-min-preferences-card"
+            className="rounded-xl border border-slate-200 bg-white p-5 space-y-4"
+          >
+            <div className="flex flex-col gap-3 border-b border-slate-100 pb-3.5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-start gap-2.5">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-teal-200 bg-teal-50 text-teal-800">
+                  <ListChecks className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2 className="font-display text-base font-bold text-slate-900">
+                    الحد الأدنى لعدد الاختيارات المطلوبة
+                  </h2>
+                  <p className="text-xs text-slate-500 leading-relaxed">
+                    يحدد أقل عدد من الاختصاصات يجب على الطبيب اختياره قبل تفعيل زر حفظ الرغبات في
+                    بوابة الطبيب (بين {MIN_ALLOWED_PREFERENCES} و {MAX_DOCTOR_PREFERENCES} اختصاصاً).
+                  </p>
+                </div>
+              </div>
+
+              <span
+                data-testid="admin-current-min-preferences-badge"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-3 py-1.5 font-mono-tabular text-xs font-bold text-teal-900 whitespace-nowrap shrink-0"
+              >
+                الحد الحالي: {currentMinPreferences} / {MAX_DOCTOR_PREFERENCES}
+              </span>
+            </div>
+
+            {!canEditMinPreferences ? (
+              <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs font-medium text-slate-700">
+                <Lock className="h-4 w-4 shrink-0 text-slate-500" />
+                <span>
+                  وضع القراءة فقط — يتطلب تعديل الحد الأدنى للاختيارات صلاحية: تعديل الحد الأدنى
+                  لعدد الاختيارات.
+                </span>
+              </div>
+            ) : (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setMinPrefsNotice(null);
+                  const check = validateMinPreferencesInput(minPrefsInput);
+                  if (!check.valid) {
+                    setMinPrefsNotice({ type: 'error', text: check.error });
+                    return;
+                  }
+                  if (check.value === currentMinPreferences) {
+                    setMinPrefsNotice({
+                      type: 'success',
+                      text: `الحد الأدنى مضبوط بالفعل على ${check.value} اختصاصاً.`,
+                    });
+                    return;
+                  }
+                  setIsSavingMinPrefs(true);
+                  try {
+                    const res = await onUpdateMinPreferences(check.value);
+                    if (res.ok) {
+                      setMinPrefsNotice({
+                        type: 'success',
+                        text: `تم تحديث الحد الأدنى للاختيارات إلى ${check.value} وحفظه في Firestore وتطبيقه فوراً على بوابة الطبيب.`,
+                      });
+                    } else {
+                      setMinPrefsNotice({
+                        type: 'error',
+                        text: res.error ?? 'تعذر حفظ الحد الأدنى للاختيارات.',
+                      });
+                    }
+                  } finally {
+                    setIsSavingMinPrefs(false);
+                  }
+                }}
+                className="space-y-3"
+              >
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="admin-min-preferences-input"
+                      className="block text-xs font-semibold text-slate-700"
+                    >
+                      عدد الاختيارات المطلوبة كحد أدنى ({MIN_ALLOWED_PREFERENCES} – {MAX_DOCTOR_PREFERENCES})
+                    </label>
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={
+                          isSavingMinPrefs ||
+                          (Number(minPrefsInput) || currentMinPreferences) <= MIN_ALLOWED_PREFERENCES
+                        }
+                        onClick={() => {
+                          const cur = Number(minPrefsInput) || currentMinPreferences;
+                          setMinPrefsInput(String(Math.max(MIN_ALLOWED_PREFERENCES, Math.floor(cur) - 1)));
+                          setMinPrefsNotice(null);
+                        }}
+                        aria-label="إنقاص الحد الأدنى للاختيارات"
+                        className="rounded-lg border border-slate-300 bg-white p-2 text-slate-700 hover:bg-slate-100 disabled:opacity-35"
+                      >
+                        <Minus className="h-3.5 w-3.5" />
+                      </button>
+                      <input
+                        id="admin-min-preferences-input"
+                        data-testid="admin-min-preferences-input"
+                        type="number"
+                        min={MIN_ALLOWED_PREFERENCES}
+                        max={MAX_DOCTOR_PREFERENCES}
+                        step={1}
+                        dir="ltr"
+                        disabled={isSavingMinPrefs}
+                        value={minPrefsInput}
+                        onChange={(e) => {
+                          setMinPrefsInput(e.target.value);
+                          setMinPrefsNotice(null);
+                        }}
+                        className="w-24 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-center font-mono-tabular text-sm font-bold text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={
+                          isSavingMinPrefs ||
+                          (Number(minPrefsInput) || currentMinPreferences) >= MAX_DOCTOR_PREFERENCES
+                        }
+                        onClick={() => {
+                          const cur = Number(minPrefsInput) || currentMinPreferences;
+                          setMinPrefsInput(String(Math.min(MAX_DOCTOR_PREFERENCES, Math.floor(cur) + 1)));
+                          setMinPrefsNotice(null);
+                        }}
+                        aria-label="زيادة الحد الأدنى للاختيارات"
+                        className="rounded-lg border border-slate-300 bg-white p-2 text-slate-700 hover:bg-slate-100 disabled:opacity-35"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    data-testid="save-min-preferences-btn"
+                    disabled={isSavingMinPrefs}
+                    className="inline-flex items-center justify-center gap-2 rounded-lg bg-teal-800 px-5 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-teal-900 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <ListChecks className="h-4 w-4" />
+                    <span>
+                      {isSavingMinPrefs ? 'جارٍ الحفظ في Firestore...' : 'حفظ الحد الأدنى'}
+                    </span>
+                  </button>
+                </div>
+
+                {minPrefsNotice && (
+                  <div
+                    role={minPrefsNotice.type === 'error' ? 'alert' : 'status'}
+                    className={`flex items-center gap-2 rounded-lg border p-3 text-xs font-medium ${
+                      minPrefsNotice.type === 'success'
+                        ? 'border-emerald-300 bg-emerald-50 text-emerald-950'
+                        : 'border-red-200 bg-red-50 text-red-800'
+                    }`}
+                  >
+                    {minPrefsNotice.type === 'success' ? (
+                      <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
+                    ) : (
+                      <AlertTriangle className="h-4 w-4 shrink-0" />
+                    )}
+                    <span>{minPrefsNotice.text}</span>
+                  </div>
+                )}
+              </form>
+            )}
+          </section>
+
           {/* Change Admin Password Card (Main Admin only) */}
           {isMainAdmin && (
             <section className="rounded-xl border border-slate-200 bg-white p-5">
@@ -1186,9 +1384,27 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                                   <span className="font-mono-tabular text-xs font-bold text-slate-500">
                                     أولوية #{idx + 1}
                                   </span>
-                                  <span className="text-sm font-bold text-slate-900">
-                                    {doc.fullName}
-                                  </span>
+                                  {canViewDoctorPreferences ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => onInspectDoctor(doc)}
+                                      title="عرض تفاصيل اختيارات ورغبات الطبيب"
+                                      aria-label={`عرض اختيارات ورغبات ${doc.fullName}`}
+                                      className="group inline-flex items-center gap-1.5 text-sm font-bold text-slate-900 hover:text-teal-800 focus:outline-none focus:underline"
+                                    >
+                                      <span className="group-hover:underline decoration-teal-600/60 underline-offset-2">
+                                        {doc.fullName}
+                                      </span>
+                                      <Eye
+                                        aria-hidden="true"
+                                        className="h-3.5 w-3.5 shrink-0 text-slate-400 transition-colors group-hover:text-teal-700"
+                                      />
+                                    </button>
+                                  ) : (
+                                    <span className="text-sm font-bold text-slate-900">
+                                      {doc.fullName}
+                                    </span>
+                                  )}
                                   <span className="font-mono-tabular text-xs text-slate-500">
                                     (تسلسل {dynamicRankByDoctorId.get(doc.id) ?? doc.seq})
                                   </span>
@@ -1692,15 +1908,37 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           </td>
                           <td className="px-3 py-2.5">
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <span
-                                className={`font-medium ${
-                                  active
-                                    ? 'text-slate-900'
-                                    : 'text-slate-500 line-through decoration-red-400'
-                                }`}
-                              >
-                                {doc.fullName}
-                              </span>
+                              {canViewDoctorPreferences ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onInspectDoctor(doc)}
+                                  title="عرض تفاصيل اختيارات ورغبات الطبيب"
+                                  aria-label={`عرض اختيارات ورغبات ${doc.fullName}`}
+                                  className={`group inline-flex items-center gap-1.5 text-right font-medium focus:outline-none focus:underline ${
+                                    active
+                                      ? 'text-slate-900 hover:text-teal-800'
+                                      : 'text-slate-500 line-through decoration-red-400 hover:text-slate-800'
+                                  }`}
+                                >
+                                  <span className="group-hover:underline decoration-teal-600/60 underline-offset-2">
+                                    {doc.fullName}
+                                  </span>
+                                  <Eye
+                                    aria-hidden="true"
+                                    className="h-3.5 w-3.5 shrink-0 text-slate-400 transition-colors group-hover:text-teal-700"
+                                  />
+                                </button>
+                              ) : (
+                                <span
+                                  className={`font-medium ${
+                                    active
+                                      ? 'text-slate-900'
+                                      : 'text-slate-500 line-through decoration-red-400'
+                                  }`}
+                                >
+                                  {doc.fullName}
+                                </span>
+                              )}
                               {!active && (
                                 <span className="rounded border border-red-200 bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-800">
                                   مُلغى تفعيله

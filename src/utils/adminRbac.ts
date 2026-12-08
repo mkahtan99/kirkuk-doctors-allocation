@@ -11,6 +11,8 @@ export const ALL_ADMIN_PERMISSIONS: AdminPermission[] = [
   'resolve_ties',
   'approve_results',
   'view_audit_logs',
+  'edit_min_preferences',
+  'view_doctor_preferences',
   'reset_system',
   'manage_admins',
 ];
@@ -54,6 +56,16 @@ export const ADMIN_PERMISSION_META: AdminPermissionMeta[] = [
     description: 'مراجعة سجل التدقيق والعمليات والرقابة لجميع الحركات.',
   },
   {
+    id: 'edit_min_preferences',
+    label: 'تعديل الحد الأدنى لعدد الاختيارات',
+    description: 'تعديل الحد الأدنى لعدد الاختصاصات المطلوبة من الأطباء عند التقديم (1 إلى 32).',
+  },
+  {
+    id: 'view_doctor_preferences',
+    label: 'مشاهدة تفاصيل اختيارات ورغبات الأطباء',
+    description: 'النقر على اسم أي طبيب لمشاهدة قائمة رغباته المرتبة ونسخها في لوحة الإدارة والنتائج الحية.',
+  },
+  {
     id: 'reset_system',
     label: 'إعادة الضبط والمسح (منطقة خطرة)',
     description: 'الوصول إلى نافذة إعادة الضبط والمسح وتصفير الدورات.',
@@ -93,8 +105,14 @@ export const ADMIN_ROLE_PRESETS: AdminRolePreset[] = [
   {
     id: 'seats_and_doctors',
     label: 'مشرف مقاعد وأطباء',
-    description: 'إدارة الاختصاصات والمقاعد والأطباء وكلمات المرور وسجل العمليات.',
-    permissions: ['view_only', 'manage_seats', 'manage_doctors', 'view_audit_logs'],
+    description: 'إدارة الاختصاصات والمقاعد والأطباء وكلمات المرور ومشاهدة رغبات الأطباء وسجل العمليات.',
+    permissions: [
+      'view_only',
+      'manage_seats',
+      'manage_doctors',
+      'view_doctor_preferences',
+      'view_audit_logs',
+    ],
   },
   {
     id: 'full_except_danger_admins',
@@ -107,6 +125,8 @@ export const ADMIN_ROLE_PRESETS: AdminRolePreset[] = [
       'resolve_ties',
       'approve_results',
       'view_audit_logs',
+      'edit_min_preferences',
+      'view_doctor_preferences',
     ],
   },
 ];

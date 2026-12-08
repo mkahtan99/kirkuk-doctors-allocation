@@ -312,7 +312,7 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
                   نشط دائماً
                 </span>
                 <span className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700">
-                  كامل الصلاحيات (8 / 8)
+                  كامل الصلاحيات ({ADMIN_PERMISSION_META.length} / {ADMIN_PERMISSION_META.length})
                 </span>
               </div>
               <p className="text-xs text-slate-600">

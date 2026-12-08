@@ -5,6 +5,7 @@ import { DoctorPortalView } from './components/DoctorPortalView';
 import { AdminDashboardView } from './components/AdminDashboardView';
 import { PrintableReportModal } from './components/PrintableReportModal';
 import { TrialModePublicBanner } from './components/TrialModePublicBanner';
+import { DoctorPreferencesModal } from './components/DoctorPreferencesModal';
 import { createInitialSystemState } from './data/seedData';
 import { runGlobalAllocation } from './engine/allocator';
 import { testFirestoreConnection } from './firebase';
@@ -28,6 +29,7 @@ import {
   subscribeToFirestoreState,
   SyncMissingDoctorsResult,
   syncMissingSeedDoctorsToFirestore,
+  updateMinPreferencesInCloud,
   updateSpecialtyInCloud,
   updateSystemConfigInCloud,
   verifyAdminPasswordFromFirestore,
@@ -79,6 +81,12 @@ import {
   computeTrialSeatDiffs,
   isTrialModeActive,
 } from './utils/trialSeatsMode';
+import {
+  buildMinPreferencesAuditSummary,
+  resolveMinPreferences,
+  validateMinPreferencesInput,
+} from './utils/allocationViews';
+import { buildActiveDynamicRankMap } from './utils/doctorRanking';
 
 function makeLog(
   actorRole: AuditActorRole,
@@ -130,6 +138,7 @@ export default function App() {
   adminSessionRef.current = adminSession;
   const [adminSessionNotice, setAdminSessionNotice] = useState<string | null>(null);
   const [isPrintOpen, setIsPrintOpen] = useState<boolean>(false);
+  const [inspectedDoctorId, setInspectedDoctorId] = useState<string | null>(null);
 
   // Persist locally as offline/fast-boot cache whenever state changes
   useEffect(() => {
@@ -259,6 +268,28 @@ export default function App() {
         );
       });
   };
+
+  const canViewDoctorPreferences = hasAdminPermission(
+    adminSession,
+    'view_doctor_preferences'
+  );
+
+  // Immediately close doctor preferences modal if admin logs out or loses permission
+  useEffect(() => {
+    if (!canViewDoctorPreferences && inspectedDoctorId !== null) {
+      setInspectedDoctorId(null);
+    }
+  }, [canViewDoctorPreferences, inspectedDoctorId]);
+
+  const activeDynamicRankByDoctorId = useMemo(
+    () => buildActiveDynamicRankMap(state.doctors),
+    [state.doctors]
+  );
+
+  const inspectedDoctor = useMemo(() => {
+    if (!canViewDoctorPreferences || !inspectedDoctorId) return null;
+    return state.doctors.find((d) => d.id === inspectedDoctorId) ?? null;
+  }, [canViewDoctorPreferences, inspectedDoctorId, state.doctors]);
 
   // Global Recalculation runs automatically & instantaneously on every change
   const allocation = useMemo(
@@ -517,6 +548,59 @@ export default function App() {
         log
       )
     );
+  };
+
+  const handleUpdateMinPreferences = async (
+    nextMin: number
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!hasAdminPermission(adminSessionRef.current, 'edit_min_preferences')) {
+      return {
+        ok: false,
+        error: 'لا تملك صلاحية تعديل الحد الأدنى لعدد الاختيارات.',
+      };
+    }
+    const validation = validateMinPreferencesInput(nextMin);
+    if (!validation.valid) {
+      return { ok: false, error: validation.error };
+    }
+    const prev = stateRef.current;
+    const prevMin = resolveMinPreferences(prev.settings.minPreferences);
+    const log = makeLog(
+      'admin',
+      formatAdminActorName(adminSessionRef.current),
+      'MIN_PREFERENCES_UPDATED',
+      buildMinPreferencesAuditSummary(prevMin, validation.value)
+    );
+
+    try {
+      const nextSettings = await updateMinPreferencesInCloud(
+        validation.value,
+        prev.settings,
+        prev.tieResolutions,
+        prev.adminUsers ?? [],
+        log
+      );
+      setState((curr) => ({
+        ...curr,
+        settings: nextSettings,
+        auditLogs: [log, ...curr.auditLogs],
+      }));
+      setCloudStatus('connected');
+      setCloudStatusDetail('متصل لحظياً بقاعدة بيانات Cloud Firestore');
+      return { ok: true };
+    } catch (err) {
+      setCloudStatus('disconnected');
+      setCloudStatusDetail(
+        err instanceof Error
+          ? err.message
+          : 'تعذر حفظ الحد الأدنى للاختيارات في Firestore'
+      );
+      return {
+        ok: false,
+        error:
+          'تعذر حفظ الحد الأدنى للاختيارات في قاعدة البيانات السحابية. تحقق من الاتصال وحاول مجدداً.',
+      };
+    }
   };
 
   const handleResolveTie = (conflictId: string, orderedDoctorIds: string[]) => {
@@ -1421,6 +1505,12 @@ export default function App() {
             allocation={allocation}
             settings={state.settings}
             onGoToAdmin={() => handleNavigate('admin')}
+            canViewDoctorPreferences={canViewDoctorPreferences}
+            onInspectDoctor={(doc) => {
+              if (canViewDoctorPreferences) {
+                setInspectedDoctorId(doc.id);
+              }
+            }}
           />
         )}
 
@@ -1471,6 +1561,12 @@ export default function App() {
             onStartTrialMode={handleStartTrialMode}
             onRevertTrialMode={handleRevertTrialMode}
             onApproveTrialMode={handleApproveTrialMode}
+            onUpdateMinPreferences={handleUpdateMinPreferences}
+            onInspectDoctor={(doc) => {
+              if (canViewDoctorPreferences) {
+                setInspectedDoctorId(doc.id);
+              }
+            }}
             onGenerateAllPasswords={handleGenerateAllPasswords}
             onSaveDoctor={handleSaveDoctor}
             onSetDoctorActiveStatus={handleSetDoctorActiveStatus}
@@ -1499,6 +1595,20 @@ export default function App() {
         allocation={allocation}
         settings={state.settings}
       />
+
+      {canViewDoctorPreferences && (
+        <DoctorPreferencesModal
+          doctor={inspectedDoctor}
+          dynamicRank={
+            inspectedDoctor
+              ? activeDynamicRankByDoctorId.get(inspectedDoctor.id)
+              : undefined
+          }
+          specialties={state.specialties}
+          allocation={allocation}
+          onClose={() => setInspectedDoctorId(null)}
+        />
+      )}
     </div>
   );
 }

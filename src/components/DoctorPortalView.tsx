@@ -26,8 +26,9 @@ import {
 } from '../types/allocation';
 import {
   canSubmitDoctorPreferences,
+  formatArabicSpecialtiesLabel,
   MAX_DOCTOR_PREFERENCES,
-  MIN_DOCTOR_PREFERENCES,
+  resolveMinPreferences,
 } from '../utils/allocationViews';
 import { buildDynamicRankMap, sortDoctorsByGpaDesc } from '../utils/doctorRanking';
 import {
@@ -101,6 +102,10 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   const activeDoctors = useMemo(() => getActiveDoctors(doctors), [doctors]);
+  const minRequiredPreferences = useMemo(
+    () => resolveMinPreferences(settings.minPreferences),
+    [settings.minPreferences]
+  );
 
   const currentDoctor = useMemo(
     () => activeDoctors.find((d) => d.id === loggedInDoctorId) || null,
@@ -201,7 +206,7 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
 
       if (reconciled.isRestoredFromDraft) {
         setRestoredDraftNotice(
-          'تم استرجاع مسودتك غير المحفوظة تلقائياً — أكمل 10 اختيارات ثم اضغط حفظ'
+          `تم استرجاع مسودتك غير المحفوظة تلقائياً — أكمل ${formatArabicSpecialtiesLabel(minRequiredPreferences)} على الأقل ثم اضغط حفظ`
         );
       } else {
         setRestoredDraftNotice(null);
@@ -336,7 +341,7 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
     if (
       !currentDoctor ||
       !canEdit ||
-      !canSubmitDoctorPreferences(draftPreferences) ||
+      !canSubmitDoctorPreferences(draftPreferences, minRequiredPreferences) ||
       isSaving
     ) {
       return;
@@ -978,27 +983,30 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
               <span
                 data-testid="preferences-min-counter"
                 className={`font-semibold ${
-                  canSubmitDoctorPreferences(draftPreferences)
+                  canSubmitDoctorPreferences(draftPreferences, minRequiredPreferences)
                     ? 'text-emerald-800'
                     : 'text-slate-700'
                 }`}
               >
-                {canSubmitDoctorPreferences(draftPreferences)
-                  ? `تم اختيار ${draftPreferences.length} اختصاصاً (الحد الأدنى: ${MIN_DOCTOR_PREFERENCES}، الحد الأقصى: ${MAX_DOCTOR_PREFERENCES})`
-                  : `تم اختيار ${draftPreferences.length} من أصل ${MIN_DOCTOR_PREFERENCES} اختصاصات مطلوبة كحد أدنى`}
+                {canSubmitDoctorPreferences(draftPreferences, minRequiredPreferences)
+                  ? `تم اختيار ${draftPreferences.length} اختصاصاً (الحد الأدنى: ${minRequiredPreferences}، الحد الأقصى: ${MAX_DOCTOR_PREFERENCES})`
+                  : `تم اختيار ${draftPreferences.length} من أصل ${formatArabicSpecialtiesLabel(minRequiredPreferences)} مطلوبة كحد أدنى`}
               </span>
               <span className="font-mono-tabular text-slate-500">
                 {draftPreferences.length} / {MAX_DOCTOR_PREFERENCES}
               </span>
             </div>
 
-            {draftPreferences.length < MIN_DOCTOR_PREFERENCES && (
+            {draftPreferences.length < minRequiredPreferences && (
               <div
                 role="alert"
+                data-testid="preferences-min-alert"
                 className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-semibold text-red-800"
               >
                 <AlertTriangle className="h-4 w-4 shrink-0 text-red-600" />
-                <span>يجب اختيار 10 اختصاصات على الأقل لإتمام الترشيح</span>
+                <span>
+                  يجب اختيار {formatArabicSpecialtiesLabel(minRequiredPreferences)} على الأقل لإتمام الترشيح
+                </span>
               </div>
             )}
 
@@ -1017,7 +1025,7 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
                 type="button"
                 disabled={
                   !canEdit ||
-                  !canSubmitDoctorPreferences(draftPreferences) ||
+                  !canSubmitDoctorPreferences(draftPreferences, minRequiredPreferences) ||
                   isSaving
                 }
                 onClick={handleSave}

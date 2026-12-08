@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronUp,
   ArrowUpLeft,
+  Eye,
 } from 'lucide-react';
 import {
   ALL_SPECIALTY_TAGS,
@@ -32,6 +33,8 @@ interface PublicResultsViewProps {
   allocation: AllocationResult;
   settings: SystemSettings;
   onGoToAdmin: () => void;
+  canViewDoctorPreferences?: boolean;
+  onInspectDoctor?: (doctor: Doctor) => void;
 }
 
 type SeatFilter = 'all' | 'available' | 'full' | 'zero';
@@ -43,6 +46,8 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
   allocation,
   settings,
   onGoToAdmin,
+  canViewDoctorPreferences = false,
+  onInspectDoctor,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [seatFilter, setSeatFilter] = useState<SeatFilter>('all');
@@ -139,6 +144,29 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
 
   const toggleCollapse = (specId: string) => {
     setCollapsedSpecIds((prev) => ({ ...prev, [specId]: !prev[specId] }));
+  };
+
+  const renderDoctorName = (doc: Doctor) => {
+    if (!canViewDoctorPreferences || !onInspectDoctor) {
+      return <span>{doc.fullName}</span>;
+    }
+    return (
+      <button
+        type="button"
+        onClick={() => onInspectDoctor(doc)}
+        title="عرض تفاصيل اختيارات ورغبات الطبيب"
+        aria-label={`عرض اختيارات ورغبات ${doc.fullName}`}
+        className="group inline-flex items-center gap-1.5 text-right font-medium text-slate-900 hover:text-teal-800 focus:outline-none focus:underline"
+      >
+        <span className="group-hover:underline decoration-teal-600/60 underline-offset-2">
+          {doc.fullName}
+        </span>
+        <Eye
+          aria-hidden="true"
+          className="h-3.5 w-3.5 shrink-0 text-slate-400 transition-colors group-hover:text-teal-700"
+        />
+      </button>
+    );
   };
 
   return (
@@ -551,7 +579,7 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
                                         {dynRank}
                                       </td>
                                       <td className="px-3 py-2 font-medium text-slate-900">
-                                        {doc.fullName}
+                                        {renderDoctorName(doc)}
                                       </td>
                                       <td className="px-3 py-2 font-mono-tabular font-semibold text-slate-900">
                                         {Number(doc.gpa.toFixed(5))}
@@ -606,7 +634,9 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
                     <tr key={doc.id} className="hover:bg-slate-50">
                       <td className="px-3 py-2.5 font-mono-tabular text-slate-500">{idx + 1}</td>
                       <td className="px-3 py-2.5 font-mono-tabular text-slate-500">{dynRank}</td>
-                      <td className="px-3 py-2.5 font-medium text-slate-900">{doc.fullName}</td>
+                      <td className="px-3 py-2.5 font-medium text-slate-900">
+                        {renderDoctorName(doc)}
+                      </td>
                       <td className="px-3 py-2.5 font-mono-tabular font-semibold text-slate-900">
                         {Number(doc.gpa.toFixed(5))}
                       </td>
@@ -690,7 +720,7 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
                           {dynRank}
                         </td>
                         <td className="px-3 py-2.5 font-medium text-slate-900">
-                          {doc.fullName}
+                          {renderDoctorName(doc)}
                         </td>
                         <td className="px-3 py-2.5 font-mono-tabular font-semibold text-slate-900">
                           {Number(doc.gpa.toFixed(5))}
@@ -771,7 +801,7 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
                           {dynRank}
                         </td>
                         <td className="px-3 py-2.5 font-medium text-slate-900">
-                          {doc.fullName}
+                          {renderDoctorName(doc)}
                         </td>
                         <td className="px-3 py-2.5 font-mono-tabular font-semibold text-slate-900">
                           {Number(doc.gpa.toFixed(5))}
@@ -845,7 +875,9 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
                     return (
                       <tr key={doc.id} className={isTie ? 'bg-amber-50/60' : 'hover:bg-slate-50'}>
                         <td className="px-3 py-2 font-mono-tabular text-slate-500">{dynRank}</td>
-                        <td className="px-3 py-2 font-medium text-slate-900">{doc.fullName}</td>
+                        <td className="px-3 py-2 font-medium text-slate-900">
+                          {renderDoctorName(doc)}
+                        </td>
                         <td className="px-3 py-2 font-mono-tabular font-semibold text-slate-900">
                           {Number(doc.gpa.toFixed(5))}
                         </td>

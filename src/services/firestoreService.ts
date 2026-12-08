@@ -41,6 +41,7 @@ import {
   restoreSpecialtiesFromBackup,
   sanitizeTrialSeatsBackup,
 } from '../utils/trialSeatsMode';
+import { resolveMinPreferences } from '../utils/allocationViews';
 
 const COL_DOCTORS = 'doctors';
 const COL_SPECIALTIES = 'specialties';
@@ -128,10 +129,12 @@ function serializeSystemConfig(
     : null;
   const trialStartedAt = isTrialMode ? (settings.trialStartedAt ?? null) : null;
   const trialStartedBy = isTrialMode ? (settings.trialStartedBy ?? null) : null;
+  const minPreferences = resolveMinPreferences(settings.minPreferences);
 
   const normalizedSettings: SystemSettings = {
     ...settings,
     adminPassword: effectiveAdminPassword,
+    minPreferences,
     isTrialMode,
     trialSeatsBackup,
     trialStartedAt,
@@ -140,6 +143,7 @@ function serializeSystemConfig(
 
   return {
     adminPassword: effectiveAdminPassword,
+    minPreferences,
     isTrialMode,
     trialSeatsBackup,
     trialStartedAt,
@@ -424,6 +428,7 @@ export function subscribeToFirestoreState(
       if (!snapshot.exists()) return;
       const data = snapshot.data() as {
         adminPassword?: unknown;
+        minPreferences?: unknown;
         isTrialMode?: unknown;
         trialSeatsBackup?: unknown;
         trialStartedAt?: unknown;
@@ -434,6 +439,9 @@ export function subscribeToFirestoreState(
       };
       const resolvedAdminPassword = resolveAdminPasswordFromDoc(data);
       const adminUsers = sanitizeAdminUsersFromFirestore(data.adminUsers);
+      const resolvedMinPreferences = resolveMinPreferences(
+        data.minPreferences ?? data.settings?.minPreferences
+      );
       const resolvedTrialMode = Boolean(
         data.isTrialMode ?? data.settings?.isTrialMode ?? false
       );
@@ -454,6 +462,7 @@ export function subscribeToFirestoreState(
           {
             ...data.settings,
             adminPassword: resolvedAdminPassword,
+            minPreferences: resolvedMinPreferences,
             isTrialMode: resolvedTrialMode,
             trialSeatsBackup: resolvedTrialBackup,
             trialStartedAt: resolvedTrialStartedAt,
@@ -783,6 +792,62 @@ export async function updateSystemConfigInCloud(
       error,
       OperationType.UPDATE,
       `${COL_SYSTEM}/${DOC_SYSTEM_CONFIG}`
+    );
+    throw error;
+  }
+}
+
+export async function updateMinPreferencesInCloud(
+  nextMinPreferences: number,
+  currentSettings: SystemSettings,
+  tieResolutions: Record<string, string[]>,
+  adminUsers: AdminUser[],
+  log: AuditLogEntry
+): Promise<SystemSettings> {
+  const normalizedMin = resolveMinPreferences(nextMinPreferences);
+  try {
+    const systemRef = doc(db, COL_SYSTEM, DOC_SYSTEM_CONFIG);
+    const systemSnap = await getDocFromServer(systemRef);
+    const preservedPassword = systemSnap.exists()
+      ? resolveAdminPasswordFromDoc(systemSnap.data())
+      : resolveAdminPasswordFromDoc({ settings: currentSettings });
+
+    const nextSettings: SystemSettings = {
+      ...currentSettings,
+      adminPassword: preservedPassword,
+      minPreferences: normalizedMin,
+    };
+
+    const ops: BatchOp[] = [
+      systemSnap.exists()
+        ? {
+            type: 'update',
+            ref: systemRef,
+            data: {
+              minPreferences: normalizedMin,
+              settings: nextSettings,
+              updatedAt: new Date().toISOString(),
+            },
+          }
+        : {
+            type: 'set',
+            ref: systemRef,
+            data: serializeSystemConfig(nextSettings, tieResolutions, adminUsers),
+          },
+      {
+        type: 'set',
+        ref: doc(db, COL_AUDIT_LOGS, log.id),
+        data: serializeAuditLog(log),
+      },
+    ];
+
+    await commitBatchInChunks(ops);
+    return nextSettings;
+  } catch (error) {
+    logFirestoreError(
+      error,
+      OperationType.UPDATE,
+      `${COL_SYSTEM}/${DOC_SYSTEM_CONFIG}:minPreferences`
     );
     throw error;
   }

@@ -2,12 +2,61 @@ import { AllocationResult, Doctor } from '../types/allocation';
 import { buildDynamicRankMap, sortDoctorsByGpaDesc } from './doctorRanking';
 import { getActiveDoctors } from './doctorStatus';
 
+export const MIN_ALLOWED_PREFERENCES = 1;
 export const MIN_DOCTOR_PREFERENCES = 10;
 export const MAX_DOCTOR_PREFERENCES = 32;
 
-export function canSubmitDoctorPreferences(preferences: string[]): boolean {
+export function resolveMinPreferences(raw: unknown): number {
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return MIN_DOCTOR_PREFERENCES;
+  const rounded = Math.floor(num);
+  if (rounded < MIN_ALLOWED_PREFERENCES || rounded > MAX_DOCTOR_PREFERENCES) {
+    return MIN_DOCTOR_PREFERENCES;
+  }
+  return rounded;
+}
+
+export function validateMinPreferencesInput(
+  raw: unknown
+): { valid: true; value: number } | { valid: false; error: string } {
+  const str = typeof raw === 'string' ? raw.trim() : String(raw ?? '').trim();
+  if (!str) {
+    return {
+      valid: false,
+      error: `يرجى إدخال رقم صحيح بين ${MIN_ALLOWED_PREFERENCES} و ${MAX_DOCTOR_PREFERENCES}.`,
+    };
+  }
+  const num = Number(str);
+  if (!Number.isInteger(num) || num < MIN_ALLOWED_PREFERENCES || num > MAX_DOCTOR_PREFERENCES) {
+    return {
+      valid: false,
+      error: `يجب أن يكون الحد الأدنى للاختيارات رقماً صحيحاً بين ${MIN_ALLOWED_PREFERENCES} و ${MAX_DOCTOR_PREFERENCES}.`,
+    };
+  }
+  return { valid: true, value: num };
+}
+
+export function formatArabicSpecialtiesLabel(count: number): string {
+  if (count === 1) return 'اختصاص واحد';
+  if (count === 2) return 'اختصاصين';
+  if (count >= 3 && count <= 10) return `${count} اختصاصات`;
+  return `${count} اختصاصاً`;
+}
+
+export function buildMinPreferencesAuditSummary(
+  previousMin: number,
+  nextMin: number
+): string {
+  return `تعديل الحد الأدنى لعدد الاختيارات المطلوبة للأطباء من ${previousMin} إلى ${nextMin} اختصاصاً.`;
+}
+
+export function canSubmitDoctorPreferences(
+  preferences: string[],
+  minRequired: number = MIN_DOCTOR_PREFERENCES
+): boolean {
+  const effectiveMin = resolveMinPreferences(minRequired);
   return (
-    preferences.length >= MIN_DOCTOR_PREFERENCES &&
+    preferences.length >= effectiveMin &&
     preferences.length <= MAX_DOCTOR_PREFERENCES
   );
 }
