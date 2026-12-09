@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Search,
   AlertTriangle,
@@ -27,6 +27,10 @@ import {
 import { buildDynamicRankMap, sortDoctorsByGpaDesc } from '../utils/doctorRanking';
 import { getActiveDoctors } from '../utils/doctorStatus';
 import { isSubmissionEffectivelyOpen } from '../utils/submissionDeadline';
+import {
+  SeatsSummaryModal,
+  SubmissionStatusModal,
+} from './PublicQuickStatModals';
 
 interface PublicResultsViewProps {
   specialties: Specialty[];
@@ -34,6 +38,7 @@ interface PublicResultsViewProps {
   allocation: AllocationResult;
   settings: SystemSettings;
   onGoToAdmin: () => void;
+  onGoToDoctorPortal?: () => void;
   canViewDoctorPreferences?: boolean;
   onInspectDoctor?: (doctor: Doctor) => void;
 }
@@ -47,6 +52,7 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
   allocation,
   settings,
   onGoToAdmin,
+  onGoToDoctorPortal,
   canViewDoctorPreferences = false,
   onInspectDoctor,
 }) => {
@@ -55,6 +61,15 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
   const [tagFilter, setTagFilter] = useState<SpecialtyTag | 'all'>('all');
   const [viewMode, setViewMode] = useState<ViewMode>('completed');
   const [collapsedSpecIds, setCollapsedSpecIds] = useState<Record<string, boolean>>({});
+  const [isSeatsModalOpen, setIsSeatsModalOpen] = useState(false);
+  const [isStatusModalOpen, setIsStatusModalOpen] = useState(false);
+  const resultsTableRef = useRef<HTMLDivElement>(null);
+
+  const scrollToResultsTable = () => {
+    window.requestAnimationFrame(() => {
+      resultsTableRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  };
 
   const activeDoctors = useMemo(() => getActiveDoctors(doctors), [doctors]);
 
@@ -249,24 +264,33 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
         </div>
       )}
 
-      {/* 4-Card Responsive Quick Statistics Strip (2x2 Mobile, 4x1 Desktop) */}
+      {/* 4-Card Interactive Responsive Quick Statistics Strip (2x2 Mobile, 4x1 Desktop) */}
       <div
         data-testid="public-quick-stats-strip"
         className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4"
       >
-        {/* Card 1: Submission Status */}
-        <div
+        {/* Card 1: Submission Status (Opens quick status modal) */}
+        <button
+          type="button"
           data-testid="quick-stat-submission-status"
-          className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-4"
+          onClick={() => setIsStatusModalOpen(true)}
+          aria-label="عرض تفاصيل حالة التقديم والحد الأدنى وموعد الإغلاق"
+          className="group relative flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-3.5 sm:p-4 text-right cursor-pointer transition-all duration-150 hover:-translate-y-0.5 hover:border-teal-400 hover:shadow-md active:translate-y-0 focus-visible:outline-2 focus-visible:outline-teal-700"
         >
-          <p className="text-[11px] sm:text-xs font-medium text-slate-500">حالة التقديم</p>
+          <div className="flex items-center justify-between gap-2 w-full">
+            <p className="text-[11px] sm:text-xs font-medium text-slate-500">حالة التقديم</p>
+            <ArrowUpLeft
+              aria-hidden="true"
+              className="h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform duration-150 group-hover:-translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-teal-700"
+            />
+          </div>
           {isSubmissionEffectivelyOpen(settings) ? (
             <>
               <p className="mt-1.5 text-lg sm:text-2xl font-bold text-emerald-700">
                 مفتوح 🟢
               </p>
-              <p className="mt-1 text-[11px] text-slate-500 truncate">
-                بوابة تعديل الرغبات متاحة للأطباء
+              <p className="mt-1 text-[11px] text-slate-500 truncate w-full">
+                اضغط للتفاصيل وبوابة الطبيب
               </p>
             </>
           ) : (
@@ -274,19 +298,35 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
               <p className="mt-1.5 text-lg sm:text-2xl font-bold text-red-700">
                 مغلق 🔴
               </p>
-              <p className="mt-1 text-[11px] text-slate-500 truncate">
+              <p className="mt-1 text-[11px] text-slate-500 truncate w-full">
                 {settings.isFinalized ? 'تم اعتماد النتائج نهائياً' : 'التعديل متوقف حالياً'}
               </p>
             </>
           )}
-        </div>
+        </button>
 
-        {/* Card 2: Completed Doctors */}
-        <div
+        {/* Card 2: Completed Doctors (Activates Completed view + smooth scroll) */}
+        <button
+          type="button"
           data-testid="quick-stat-completed"
-          className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-4"
+          onClick={() => {
+            setViewMode('completed');
+            scrollToResultsTable();
+          }}
+          aria-label="عرض جدول المكملين للترشيح حسب المعدل"
+          className={`group relative flex flex-col justify-between rounded-xl border bg-white p-3.5 sm:p-4 text-right cursor-pointer transition-all duration-150 hover:-translate-y-0.5 hover:border-teal-400 hover:shadow-md active:translate-y-0 focus-visible:outline-2 focus-visible:outline-teal-700 ${
+            viewMode === 'completed'
+              ? 'border-teal-300 ring-1 ring-teal-200/70'
+              : 'border-slate-200'
+          }`}
         >
-          <p className="text-[11px] sm:text-xs font-medium text-slate-500">المكملون للترشيح</p>
+          <div className="flex items-center justify-between gap-2 w-full">
+            <p className="text-[11px] sm:text-xs font-medium text-slate-500">المكملون للترشيح</p>
+            <ArrowUpLeft
+              aria-hidden="true"
+              className="h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform duration-150 group-hover:-translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-teal-700"
+            />
+          </div>
           <div className="mt-1.5 flex flex-wrap items-baseline gap-1.5">
             <span className="font-mono-tabular text-xl sm:text-2xl font-bold text-teal-700">
               {totalCompletedCount}
@@ -295,7 +335,7 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
               من {activeDoctors.length}
             </span>
           </div>
-          <p className="mt-1 text-[11px] text-slate-500 truncate">
+          <p className="mt-1 text-[11px] text-slate-500 truncate w-full">
             نسبة الإكمال:{' '}
             <span className="font-mono-tabular font-semibold text-slate-700">
               {activeDoctors.length > 0
@@ -304,16 +344,32 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
               %
             </span>
           </p>
-        </div>
+        </button>
 
-        {/* Card 3: Pending Doctors */}
-        <div
+        {/* Card 3: Pending Doctors (Activates Pending view + smooth scroll) */}
+        <button
+          type="button"
           data-testid="quick-stat-pending"
-          className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-4"
+          onClick={() => {
+            setViewMode('pending');
+            scrollToResultsTable();
+          }}
+          aria-label="عرض جدول غير المكملين للترشيح"
+          className={`group relative flex flex-col justify-between rounded-xl border bg-white p-3.5 sm:p-4 text-right cursor-pointer transition-all duration-150 hover:-translate-y-0.5 hover:border-amber-400 hover:shadow-md active:translate-y-0 focus-visible:outline-2 focus-visible:outline-teal-700 ${
+            viewMode === 'pending'
+              ? 'border-amber-300 ring-1 ring-amber-200/80'
+              : 'border-slate-200'
+          }`}
         >
-          <p className="text-[11px] sm:text-xs font-medium text-slate-500">
-            غير المكملين للترشيح
-          </p>
+          <div className="flex items-center justify-between gap-2 w-full">
+            <p className="text-[11px] sm:text-xs font-medium text-slate-500">
+              غير المكملين للترشيح
+            </p>
+            <ArrowUpLeft
+              aria-hidden="true"
+              className="h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform duration-150 group-hover:-translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-amber-700"
+            />
+          </div>
           <div className="mt-1.5 flex flex-wrap items-baseline gap-1.5">
             <span
               className={`font-mono-tabular text-xl sm:text-2xl font-bold ${
@@ -326,19 +382,28 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
               من {activeDoctors.length}
             </span>
           </div>
-          <p className="mt-1 text-[11px] text-slate-500 truncate">
-            {totalPendingCount > 0 ? 'بانتظار إكمال وإرسال الرغبات' : 'أكمل جميع النشطين التقديم'}
+          <p className="mt-1 text-[11px] text-slate-500 truncate w-full">
+            {totalPendingCount > 0 ? 'اضغط لعرض القائمة المتبقية' : 'أكمل جميع النشطين التقديم'}
           </p>
-        </div>
+        </button>
 
-        {/* Card 4: Total Available Seats */}
-        <div
+        {/* Card 4: Total Available Seats (Opens Seats Summary modal) */}
+        <button
+          type="button"
           data-testid="quick-stat-total-seats"
-          className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-4"
+          onClick={() => setIsSeatsModalOpen(true)}
+          aria-label="عرض ملخص المقاعد والاختصاصات التي تحتوي على شاغر"
+          className="group relative flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-3.5 sm:p-4 text-right cursor-pointer transition-all duration-150 hover:-translate-y-0.5 hover:border-teal-400 hover:shadow-md active:translate-y-0 focus-visible:outline-2 focus-visible:outline-teal-700"
         >
-          <p className="text-[11px] sm:text-xs font-medium text-slate-500">
-            إجمالي المقاعد المتاحة
-          </p>
+          <div className="flex items-center justify-between gap-2 w-full">
+            <p className="text-[11px] sm:text-xs font-medium text-slate-500">
+              إجمالي المقاعد المتاحة
+            </p>
+            <ArrowUpLeft
+              aria-hidden="true"
+              className="h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform duration-150 group-hover:-translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-teal-700"
+            />
+          </div>
           <div className="mt-1.5 flex flex-wrap items-baseline gap-1.5">
             <span className="font-mono-tabular text-xl sm:text-2xl font-bold text-slate-900">
               {allocation.totalSeats}
@@ -347,18 +412,21 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
               ({specialties.length} اختصاصاً)
             </span>
           </div>
-          <p className="mt-1 text-[11px] text-slate-500 tabular-nums truncate">
+          <p className="mt-1 text-[11px] text-slate-500 tabular-nums truncate w-full">
             مشغول: <span className="font-mono-tabular font-semibold text-teal-700">{allocation.filledSeats}</span>
             {' · '}شاغر: <span className="font-mono-tabular font-semibold text-slate-700">{totalRemaining}</span>
             {allocation.heldSeats > 0 && (
               <span className="text-amber-700"> (+{allocation.heldSeats} تعادل)</span>
             )}
           </p>
-        </div>
+        </button>
       </div>
 
       {/* Filter & Search Toolbar */}
-      <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4">
+      <div
+        ref={resultsTableRef}
+        className="scroll-mt-20 flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4"
+      >
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div className="relative flex-1 max-w-md">
             <Search className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -973,6 +1041,29 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
           )}
         </section>
       )}
+
+      {/* Interactive Quick Stat Modals */}
+      <SeatsSummaryModal
+        isOpen={isSeatsModalOpen}
+        specialties={specialties}
+        allocation={allocation}
+        onClose={() => setIsSeatsModalOpen(false)}
+        onViewBySpecialty={() => {
+          setIsSeatsModalOpen(false);
+          setViewMode('specialties');
+          scrollToResultsTable();
+        }}
+      />
+
+      <SubmissionStatusModal
+        isOpen={isStatusModalOpen}
+        settings={settings}
+        onClose={() => setIsStatusModalOpen(false)}
+        onGoToDoctorPortal={() => {
+          setIsStatusModalOpen(false);
+          onGoToDoctorPortal?.();
+        }}
+      />
     </div>
   );
 };

@@ -1630,6 +1630,7 @@ export default function App() {
             allocation={allocation}
             settings={state.settings}
             onGoToAdmin={() => handleNavigate('admin')}
+            onGoToDoctorPortal={() => handleNavigate('doctor')}
             canViewDoctorPreferences={canViewDoctorPreferences}
             onInspectDoctor={(doc) => {
               if (canViewDoctorPreferences) {
