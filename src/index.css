@@ -29,9 +29,13 @@
     margin: 12mm;
   }
 
+  html,
   body {
     background: #ffffff !important;
     color: #0f172a !important;
+    direction: rtl !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
 
   .no-print {
@@ -42,15 +46,35 @@
     position: static !important;
     overflow: visible !important;
     max-height: none !important;
+    max-width: none !important;
     box-shadow: none !important;
     border: none !important;
+    border-radius: 0 !important;
     padding: 0 !important;
     margin: 0 !important;
     width: 100% !important;
   }
 
+  table {
+    border-collapse: collapse !important;
+  }
+
+  thead {
+    display: table-header-group !important;
+  }
+
+  tfoot {
+    display: table-footer-group !important;
+  }
+
+  tr,
   .print-break-inside-avoid {
-    break-inside: avoid;
-    page-break-inside: avoid;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  .print-avoid-break-after {
+    break-after: avoid !important;
+    page-break-after: avoid !important;
   }
 }

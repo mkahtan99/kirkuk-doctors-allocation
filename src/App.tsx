@@ -96,6 +96,7 @@ import {
   sanitizeSubmissionDeadline,
   shouldTriggerAutoClose,
 } from './utils/submissionDeadline';
+import { OfficialReportSortMode } from './utils/officialPrintReport';
 
 function makeLog(
   actorRole: AuditActorRole,
@@ -147,7 +148,16 @@ export default function App() {
   adminSessionRef.current = adminSession;
   const [adminSessionNotice, setAdminSessionNotice] = useState<string | null>(null);
   const [isPrintOpen, setIsPrintOpen] = useState<boolean>(false);
+  const [printSortMode, setPrintSortMode] =
+    useState<OfficialReportSortMode>('by_gpa');
   const [inspectedDoctorId, setInspectedDoctorId] = useState<string | null>(null);
+
+  const handleOpenPrint = (mode?: OfficialReportSortMode) => {
+    if (mode) {
+      setPrintSortMode(mode);
+    }
+    setIsPrintOpen(true);
+  };
 
   // Persist locally as offline/fast-boot cache whenever state changes
   useEffect(() => {
@@ -1607,7 +1617,7 @@ export default function App() {
       <TopNav
         activeSection={activeSection}
         onNavigate={handleNavigate}
-        onOpenPrint={() => setIsPrintOpen(true)}
+        onOpenPrint={() => handleOpenPrint('by_gpa')}
         pendingConflictsCount={allocation.conflicts.length}
         cloudStatus={cloudStatus}
         cloudStatusDetail={cloudStatusDetail}
@@ -1701,7 +1711,7 @@ export default function App() {
             onImportDoctorsList={handleImportDoctorsList}
             onRestoreFullState={handleRestoreFullState}
             onResetToDefaults={handleResetToDefaults}
-            onOpenPrint={() => setIsPrintOpen(true)}
+            onOpenPrint={handleOpenPrint}
             onSeedCloudDatabase={handleSeedCloudDatabase}
             onSyncMissingDoctors={handleSyncMissingDoctors}
             onChangeAdminPassword={handleChangeAdminPassword}
@@ -1721,6 +1731,7 @@ export default function App() {
         doctors={state.doctors}
         allocation={allocation}
         settings={state.settings}
+        initialSortMode={printSortMode}
       />
 
       {canViewDoctorPreferences && (
