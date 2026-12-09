@@ -94,6 +94,8 @@ export interface AuditLogEntry {
     | 'TRIAL_MODE_REVERTED'
     | 'TRIAL_MODE_APPROVED'
     | 'MIN_PREFERENCES_UPDATED'
+    | 'SUBMISSION_DEADLINE_UPDATED'
+    | 'SUBMISSION_AUTO_CLOSED'
     | 'DATA_IMPORTED'
     | 'DATA_EXPORTED'
     | 'SYSTEM_RESET'
@@ -147,6 +149,7 @@ export interface SystemSettings {
   trialSeatsBackup?: Record<string, number> | null;
   trialStartedAt?: string | null;
   trialStartedBy?: string | null;
+  submissionDeadline?: string | null;
 }
 
 export interface SystemState {

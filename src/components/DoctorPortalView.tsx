@@ -59,6 +59,7 @@ import {
   SubmissionReceiptData,
 } from '../utils/doctorPortalEnhancements';
 import { SubmissionReceiptModal } from './SubmissionReceiptModal';
+import { isSubmissionEffectivelyOpen } from '../utils/submissionDeadline';
 
 interface DoctorPortalViewProps {
   doctors: Doctor[];
@@ -257,7 +258,7 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
     [specialties, activeDoctors, allocation, currentDoctor]
   );
 
-  const canEdit = settings.submissionOpen && !settings.isFinalized;
+  const canEdit = isSubmissionEffectivelyOpen(settings);
 
   const hasUnsavedChanges = useMemo(() => {
     if (!currentDoctor) return false;

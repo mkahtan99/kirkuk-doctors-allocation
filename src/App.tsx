@@ -5,12 +5,14 @@ import { DoctorPortalView } from './components/DoctorPortalView';
 import { AdminDashboardView } from './components/AdminDashboardView';
 import { PrintableReportModal } from './components/PrintableReportModal';
 import { TrialModePublicBanner } from './components/TrialModePublicBanner';
+import { SubmissionCountdownBanner } from './components/SubmissionCountdownBanner';
 import { DoctorPreferencesModal } from './components/DoctorPreferencesModal';
 import { createInitialSystemState } from './data/seedData';
 import { runGlobalAllocation } from './engine/allocator';
 import { testFirestoreConnection } from './firebase';
 import {
   approveTrialSeatsModeInCloud,
+  autoCloseSubmissionOnDeadlineInCloud,
   batchUpdateDoctorsInCloud,
   changeAdminPasswordInCloud,
   changeDoctorPasswordInCloud,
@@ -31,6 +33,7 @@ import {
   syncMissingSeedDoctorsToFirestore,
   updateMinPreferencesInCloud,
   updateSpecialtyInCloud,
+  updateSubmissionDeadlineInCloud,
   updateSystemConfigInCloud,
   verifyAdminPasswordFromFirestore,
   verifySubAdminLoginFromFirestore,
@@ -87,6 +90,12 @@ import {
   validateMinPreferencesInput,
 } from './utils/allocationViews';
 import { buildActiveDynamicRankMap } from './utils/doctorRanking';
+import {
+  buildDeadlineAuditSummary,
+  isSubmissionEffectivelyOpen,
+  sanitizeSubmissionDeadline,
+  shouldTriggerAutoClose,
+} from './utils/submissionDeadline';
 
 function makeLog(
   actorRole: AuditActorRole,
@@ -317,6 +326,12 @@ export default function App() {
       setDoctorSessionNotice(DOCTOR_DEACTIVATED_SESSION_NOTICE);
       return { ok: false, error: DOCTOR_DEACTIVATED_SESSION_NOTICE };
     }
+    if (!isSubmissionEffectivelyOpen(prev.settings)) {
+      return {
+        ok: false,
+        error: 'تم إغلاق نافذة التقديم أو انتهى الوقت المحدد — لا يمكن حفظ أو تعديل الرغبات حالياً.',
+      };
+    }
     const specNames = new Map(prev.specialties.map((s) => [s.id, s.name]));
     const topChoices = preferences
       .slice(0, 3)
@@ -454,7 +469,15 @@ export default function App() {
     if (!hasAdminPermission(adminSessionRef.current, 'approve_results')) return;
     const prev = stateRef.current;
     const nextOpen = !prev.settings.submissionOpen;
-    const nextSettings = { ...prev.settings, submissionOpen: nextOpen };
+    const existingDeadline = sanitizeSubmissionDeadline(prev.settings.submissionDeadline);
+    // If admin manually reopens submission while an old expired deadline is stored, clear it so it doesn't immediately auto-close again
+    const shouldClearExpired =
+      nextOpen && existingDeadline !== null && Date.now() >= Date.parse(existingDeadline);
+    const nextSettings = {
+      ...prev.settings,
+      submissionOpen: nextOpen,
+      submissionDeadline: shouldClearExpired ? null : existingDeadline,
+    };
     const log = makeLog(
       'admin',
       formatAdminActorName(adminSessionRef.current),
@@ -478,6 +501,103 @@ export default function App() {
         log
       )
     );
+  };
+
+  const handleUpdateSubmissionDeadline = async (
+    nextDeadlineIso: string | null
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!hasAdminPermission(adminSessionRef.current, 'approve_results')) {
+      return {
+        ok: false,
+        error: 'لا تملك صلاحية تحديد موعد إغلاق التقديم التلقائي.',
+      };
+    }
+    const cleanDeadline = sanitizeSubmissionDeadline(nextDeadlineIso);
+    if (nextDeadlineIso !== null && !cleanDeadline) {
+      return {
+        ok: false,
+        error: 'صيغة تاريخ ووقت الإغلاق غير صالحة.',
+      };
+    }
+    if (cleanDeadline && Date.parse(cleanDeadline) <= Date.now() + 5000) {
+      return {
+        ok: false,
+        error: 'يجب أن يكون موعد إغلاق التقديم في المستقبل.',
+      };
+    }
+
+    const prev = stateRef.current;
+    const log = makeLog(
+      'admin',
+      formatAdminActorName(adminSessionRef.current),
+      'SUBMISSION_DEADLINE_UPDATED',
+      buildDeadlineAuditSummary(cleanDeadline)
+    );
+
+    try {
+      const nextSettings = await updateSubmissionDeadlineInCloud(
+        cleanDeadline,
+        prev.settings,
+        prev.tieResolutions,
+        prev.adminUsers ?? [],
+        log
+      );
+      setState((curr) => ({
+        ...curr,
+        settings: nextSettings,
+        auditLogs: [log, ...curr.auditLogs],
+      }));
+      setCloudStatus('connected');
+      setCloudStatusDetail('متصل لحظياً بقاعدة بيانات Cloud Firestore');
+      return { ok: true };
+    } catch (err) {
+      setCloudStatus('disconnected');
+      setCloudStatusDetail(
+        err instanceof Error
+          ? err.message
+          : 'تعذر حفظ موعد الإغلاق التلقائي في Firestore'
+      );
+      return {
+        ok: false,
+        error:
+          'تعذر حفظ موعد الإغلاق التلقائي في قاعدة البيانات السحابية. تحقق من الاتصال وحاول مجدداً.',
+      };
+    }
+  };
+
+  const autoCloseInFlightRef = useRef<string | null>(null);
+
+  const handleDeadlineAutoClose = async (deadlineIso: string) => {
+    const clean = sanitizeSubmissionDeadline(deadlineIso);
+    if (!clean) return;
+    if (autoCloseInFlightRef.current === clean) return;
+    const prev = stateRef.current;
+    if (!shouldTriggerAutoClose(prev.settings, Date.now())) return;
+
+    autoCloseInFlightRef.current = clean;
+    try {
+      const res = await autoCloseSubmissionOnDeadlineInCloud(
+        clean,
+        prev.settings,
+        prev.tieResolutions,
+        prev.adminUsers ?? []
+      );
+      if (res.closed && res.nextSettings) {
+        setState((curr) => ({
+          ...curr,
+          settings: res.nextSettings!,
+          auditLogs:
+            res.auditLog && !curr.auditLogs.some((l) => l.id === res.auditLog!.id)
+              ? [res.auditLog, ...curr.auditLogs]
+              : curr.auditLogs,
+        }));
+      }
+      setCloudStatus('connected');
+      setCloudStatusDetail('متصل لحظياً بقاعدة بيانات Cloud Firestore');
+    } catch (err) {
+      console.error('Failed to auto-close submission on deadline:', err);
+      autoCloseInFlightRef.current = null;
+    }
   };
 
   const handleToggleFinalized = () => {
@@ -1493,6 +1613,11 @@ export default function App() {
         cloudStatusDetail={cloudStatusDetail}
       />
 
+      <SubmissionCountdownBanner
+        settings={state.settings}
+        onDeadlineReached={handleDeadlineAutoClose}
+      />
+
       {activeSection !== 'admin' && (
         <TrialModePublicBanner isTrialMode={isTrialModeActive(state.settings)} />
       )}
@@ -1562,6 +1687,7 @@ export default function App() {
             onRevertTrialMode={handleRevertTrialMode}
             onApproveTrialMode={handleApproveTrialMode}
             onUpdateMinPreferences={handleUpdateMinPreferences}
+            onUpdateSubmissionDeadline={handleUpdateSubmissionDeadline}
             onInspectDoctor={(doc) => {
               if (canViewDoctorPreferences) {
                 setInspectedDoctorId(doc.id);

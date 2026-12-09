@@ -26,6 +26,7 @@ import {
 } from '../utils/allocationViews';
 import { buildDynamicRankMap, sortDoctorsByGpaDesc } from '../utils/doctorRanking';
 import { getActiveDoctors } from '../utils/doctorStatus';
+import { isSubmissionEffectivelyOpen } from '../utils/submissionDeadline';
 
 interface PublicResultsViewProps {
   specialties: Specialty[];
@@ -248,43 +249,111 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
         </div>
       )}
 
-      {/* 4-Column KPI Summary Strip */}
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <div className="rounded-xl border border-slate-200 bg-white p-4">
-          <p className="text-xs font-medium text-slate-500">إجمالي المقاعد (32 اختصاصاً)</p>
-          <p className="font-mono-tabular mt-1.5 text-2xl font-bold text-slate-900">
-            {allocation.totalSeats}
-          </p>
+      {/* 4-Card Responsive Quick Statistics Strip (2x2 Mobile, 4x1 Desktop) */}
+      <div
+        data-testid="public-quick-stats-strip"
+        className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4"
+      >
+        {/* Card 1: Submission Status */}
+        <div
+          data-testid="quick-stat-submission-status"
+          className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-4"
+        >
+          <p className="text-[11px] sm:text-xs font-medium text-slate-500">حالة التقديم</p>
+          {isSubmissionEffectivelyOpen(settings) ? (
+            <>
+              <p className="mt-1.5 text-lg sm:text-2xl font-bold text-emerald-700">
+                مفتوح 🟢
+              </p>
+              <p className="mt-1 text-[11px] text-slate-500 truncate">
+                بوابة تعديل الرغبات متاحة للأطباء
+              </p>
+            </>
+          ) : (
+            <>
+              <p className="mt-1.5 text-lg sm:text-2xl font-bold text-red-700">
+                مغلق 🔴
+              </p>
+              <p className="mt-1 text-[11px] text-slate-500 truncate">
+                {settings.isFinalized ? 'تم اعتماد النتائج نهائياً' : 'التعديل متوقف حالياً'}
+              </p>
+            </>
+          )}
         </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-4">
-          <p className="text-xs font-medium text-slate-500">المقاعد المشغولة</p>
-          <p className="font-mono-tabular mt-1.5 text-2xl font-bold text-teal-700">
-            {allocation.filledSeats}
-          </p>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-4">
-          <p className="text-xs font-medium text-slate-500">الشاغر المتبقي</p>
-          <div className="mt-1.5 flex items-baseline gap-2">
-            <span className="font-mono-tabular text-2xl font-bold text-slate-900">
-              {totalRemaining}
+
+        {/* Card 2: Completed Doctors */}
+        <div
+          data-testid="quick-stat-completed"
+          className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-4"
+        >
+          <p className="text-[11px] sm:text-xs font-medium text-slate-500">المكملون للترشيح</p>
+          <div className="mt-1.5 flex flex-wrap items-baseline gap-1.5">
+            <span className="font-mono-tabular text-xl sm:text-2xl font-bold text-teal-700">
+              {totalCompletedCount}
             </span>
+            <span className="font-mono-tabular text-[11px] sm:text-xs font-medium text-slate-500">
+              من {activeDoctors.length}
+            </span>
+          </div>
+          <p className="mt-1 text-[11px] text-slate-500 truncate">
+            نسبة الإكمال:{' '}
+            <span className="font-mono-tabular font-semibold text-slate-700">
+              {activeDoctors.length > 0
+                ? Math.round((totalCompletedCount / activeDoctors.length) * 100)
+                : 0}
+              %
+            </span>
+          </p>
+        </div>
+
+        {/* Card 3: Pending Doctors */}
+        <div
+          data-testid="quick-stat-pending"
+          className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-4"
+        >
+          <p className="text-[11px] sm:text-xs font-medium text-slate-500">
+            غير المكملين للترشيح
+          </p>
+          <div className="mt-1.5 flex flex-wrap items-baseline gap-1.5">
+            <span
+              className={`font-mono-tabular text-xl sm:text-2xl font-bold ${
+                totalPendingCount > 0 ? 'text-amber-700' : 'text-emerald-700'
+              }`}
+            >
+              {totalPendingCount}
+            </span>
+            <span className="font-mono-tabular text-[11px] sm:text-xs font-medium text-slate-500">
+              من {activeDoctors.length}
+            </span>
+          </div>
+          <p className="mt-1 text-[11px] text-slate-500 truncate">
+            {totalPendingCount > 0 ? 'بانتظار إكمال وإرسال الرغبات' : 'أكمل جميع النشطين التقديم'}
+          </p>
+        </div>
+
+        {/* Card 4: Total Available Seats */}
+        <div
+          data-testid="quick-stat-total-seats"
+          className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-4"
+        >
+          <p className="text-[11px] sm:text-xs font-medium text-slate-500">
+            إجمالي المقاعد المتاحة
+          </p>
+          <div className="mt-1.5 flex flex-wrap items-baseline gap-1.5">
+            <span className="font-mono-tabular text-xl sm:text-2xl font-bold text-slate-900">
+              {allocation.totalSeats}
+            </span>
+            <span className="text-[11px] sm:text-xs font-medium text-slate-500">
+              ({specialties.length} اختصاصاً)
+            </span>
+          </div>
+          <p className="mt-1 text-[11px] text-slate-500 tabular-nums truncate">
+            مشغول: <span className="font-mono-tabular font-semibold text-teal-700">{allocation.filledSeats}</span>
+            {' · '}شاغر: <span className="font-mono-tabular font-semibold text-slate-700">{totalRemaining}</span>
             {allocation.heldSeats > 0 && (
-              <span className="font-mono-tabular text-xs font-medium text-amber-700">
-                (+{allocation.heldSeats} محتجز للتعادل)
-              </span>
+              <span className="text-amber-700"> (+{allocation.heldSeats} تعادل)</span>
             )}
-          </div>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-4">
-          <p className="text-xs font-medium text-slate-500">الأطباء المتقدمون</p>
-          <div className="mt-1.5 flex items-baseline gap-2">
-            <span className="font-mono-tabular text-2xl font-bold text-slate-900">
-              {activeDoctors.length}
-            </span>
-            <span className="font-mono-tabular text-xs text-slate-500">
-              احتياط: {allocation.waitlistDoctorIds.length}
-            </span>
-          </div>
+          </p>
         </div>
       </div>
 

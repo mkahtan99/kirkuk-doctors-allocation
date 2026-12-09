@@ -28,6 +28,7 @@ import {
   UserCheck,
   FlaskConical,
   ListChecks,
+  Clock,
 } from 'lucide-react';
 import {
   ALL_SPECIALTY_TAGS,
@@ -86,6 +87,12 @@ import {
   resolveMinPreferences,
   validateMinPreferencesInput,
 } from '../utils/allocationViews';
+import {
+  formatDeadlineDisplayAr,
+  formatIsoToLocalDateTimeInput,
+  parseLocalDateTimeInputToIso,
+  sanitizeSubmissionDeadline,
+} from '../utils/submissionDeadline';
 
 interface AdminDashboardViewProps {
   state: SystemState;
@@ -128,6 +135,9 @@ interface AdminDashboardViewProps {
   onApproveTrialMode: () => Promise<{ ok: boolean; error?: string }>;
   onUpdateMinPreferences: (
     nextMin: number
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onUpdateSubmissionDeadline: (
+    deadlineIso: string | null
   ) => Promise<{ ok: boolean; error?: string }>;
   onInspectDoctor: (doctor: Doctor) => void;
   onGenerateAllPasswords: () => void;
@@ -186,6 +196,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   onRevertTrialMode,
   onApproveTrialMode,
   onUpdateMinPreferences,
+  onUpdateSubmissionDeadline,
   onInspectDoctor,
   onGenerateAllPasswords,
   onSaveDoctor,
@@ -250,6 +261,14 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+  const [deadlineInput, setDeadlineInput] = useState<string>(() =>
+    formatIsoToLocalDateTimeInput(state.settings.submissionDeadline)
+  );
+  const [isSavingDeadline, setIsSavingDeadline] = useState(false);
+  const [deadlineNotice, setDeadlineNotice] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
   const [statusNotice, setStatusNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // Audit log filter
@@ -306,11 +325,19 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const canToggleTags = canApproveResults || canManageSeats;
 
   const currentMinPreferences = resolveMinPreferences(state.settings.minPreferences);
+  const activeSubmissionDeadline = sanitizeSubmissionDeadline(
+    state.settings.submissionDeadline
+  );
 
   // Sync local minPreferences input when Firestore updates remotely
   useEffect(() => {
     setMinPrefsInput(String(currentMinPreferences));
   }, [currentMinPreferences]);
+
+  // Sync local deadline input when Firestore updates remotely
+  useEffect(() => {
+    setDeadlineInput(formatIsoToLocalDateTimeInput(activeSubmissionDeadline));
+  }, [activeSubmissionDeadline]);
 
   // Keep active tab valid if permissions change live or on logout
   useEffect(() => {
@@ -1001,6 +1028,165 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               </button>
             </div>
           </div>
+
+          {/* Automatic Submission Closing Deadline & Countdown Timer Card */}
+          <section
+            data-testid="admin-submission-deadline-card"
+            className="rounded-xl border border-slate-200 bg-white p-5 space-y-4"
+          >
+            <div className="flex flex-col gap-3 border-b border-slate-100 pb-3.5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-start gap-2.5">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-teal-200 bg-teal-50 text-teal-800">
+                  <Clock className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2 className="font-display text-base font-bold text-slate-900">
+                    تاريخ ووقت إغلاق التقديم تلقائياً (العدّاد التنازلي)
+                  </h2>
+                  <p className="text-xs text-slate-500 leading-relaxed">
+                    خيار اختياري يظهر شريط عدّاد تنازلي للجميع في أعلى الموقع عند فتح التقديم، ويغلق
+                    التقديم تلقائياً في قاعدة البيانات فور وصول العدّاد إلى الصفر مع تسجيل ذلك في سجل
+                    العمليات.
+                  </p>
+                </div>
+              </div>
+
+              <span
+                data-testid="admin-current-deadline-badge"
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${
+                  activeSubmissionDeadline
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                    : 'border-slate-200 bg-slate-50 text-slate-600'
+                }`}
+              >
+                {activeSubmissionDeadline
+                  ? `موعد الإغلاق: ${formatDeadlineDisplayAr(activeSubmissionDeadline)}`
+                  : 'المؤقت غير مفعّل (إغلاق يدوي)'}
+              </span>
+            </div>
+
+            {!canApproveResults ? (
+              <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs font-medium text-slate-700">
+                <Lock className="h-4 w-4 shrink-0 text-slate-500" />
+                <span>
+                  وضع القراءة فقط — يتطلب ضبط أو إلغاء مؤقت الإغلاق التلقائي صلاحية: اعتماد النتائج
+                  وفتح/إغلاق التقديم.
+                </span>
+              </div>
+            ) : (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setDeadlineNotice(null);
+                  const parsed = parseLocalDateTimeInputToIso(deadlineInput);
+                  if (!parsed.valid) {
+                    setDeadlineNotice({ type: 'error', text: parsed.error });
+                    return;
+                  }
+                  setIsSavingDeadline(true);
+                  try {
+                    const res = await onUpdateSubmissionDeadline(parsed.iso);
+                    if (res.ok) {
+                      setDeadlineNotice({
+                        type: 'success',
+                        text: state.settings.submissionOpen
+                          ? `تم حفظ موعد الإغلاق التلقائي (${formatDeadlineDisplayAr(parsed.iso)}) وتفعيل شريط العدّاد التنازلي للجميع.`
+                          : `تم حفظ موعد الإغلاق التلقائي (${formatDeadlineDisplayAr(parsed.iso)}). سيظهر العدّاد التنازلي فور فتح نافذة التقديم.`,
+                      });
+                    } else {
+                      setDeadlineNotice({
+                        type: 'error',
+                        text: res.error ?? 'تعذر حفظ موعد الإغلاق التلقائي.',
+                      });
+                    }
+                  } finally {
+                    setIsSavingDeadline(false);
+                  }
+                }}
+                className="space-y-3"
+              >
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+                  <div className="flex-1 max-w-sm">
+                    <label
+                      htmlFor="admin-submission-deadline-input"
+                      className="block text-xs font-semibold text-slate-700 mb-1.5"
+                    >
+                      تاريخ ووقت إغلاق التقديم تلقائياً
+                    </label>
+                    <input
+                      id="admin-submission-deadline-input"
+                      data-testid="admin-submission-deadline-input"
+                      type="datetime-local"
+                      dir="ltr"
+                      value={deadlineInput}
+                      onChange={(e) => {
+                        setDeadlineInput(e.target.value);
+                        setDeadlineNotice(null);
+                      }}
+                      className="font-mono-tabular w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="submit"
+                      data-testid="admin-save-deadline-button"
+                      disabled={isSavingDeadline || !deadlineInput.trim()}
+                      className="inline-flex items-center justify-center gap-2 rounded-lg bg-teal-700 px-4 py-2 text-xs sm:text-sm font-semibold text-white transition-colors hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap"
+                    >
+                      <CheckCircle2 className="h-4 w-4" />
+                      <span>{isSavingDeadline ? 'جارٍ الحفظ...' : 'حفظ الموعد'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      data-testid="admin-cancel-deadline-button"
+                      disabled={isSavingDeadline || !activeSubmissionDeadline}
+                      onClick={async () => {
+                        setDeadlineNotice(null);
+                        setIsSavingDeadline(true);
+                        try {
+                          const res = await onUpdateSubmissionDeadline(null);
+                          if (res.ok) {
+                            setDeadlineInput('');
+                            setDeadlineNotice({
+                              type: 'success',
+                              text: 'تم إلغاء مؤقت الإغلاق التلقائي وإخفاء شريط العدّاد التنازلي.',
+                            });
+                          } else {
+                            setDeadlineNotice({
+                              type: 'error',
+                              text: res.error ?? 'تعذر إلغاء مؤقت الإغلاق التلقائي.',
+                            });
+                          }
+                        } finally {
+                          setIsSavingDeadline(false);
+                        }
+                      }}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs sm:text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      <span>إلغاء المؤقت</span>
+                    </button>
+                  </div>
+                </div>
+
+                {deadlineNotice && (
+                  <div
+                    role="status"
+                    data-testid="admin-deadline-notice"
+                    className={`rounded-lg border px-3.5 py-2.5 text-xs font-semibold ${
+                      deadlineNotice.type === 'success'
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                        : 'border-red-200 bg-red-50 text-red-900'
+                    }`}
+                  >
+                    {deadlineNotice.text}
+                  </div>
+                )}
+              </form>
+            )}
+          </section>
 
           {/* Dynamic Min Preferences Card */}
           <section

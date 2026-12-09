@@ -89,6 +89,7 @@ export function resetAllocationSettingsPreservingPassword(
     submissionOpen: true,
     isFinalized: false,
     finalizedAt: null,
+    submissionDeadline: null,
     adminPassword: preservedPassword,
   };
 }

@@ -42,6 +42,11 @@ import {
   sanitizeTrialSeatsBackup,
 } from '../utils/trialSeatsMode';
 import { resolveMinPreferences } from '../utils/allocationViews';
+import {
+  buildAutoCloseAuditLogId,
+  buildAutoCloseAuditSummary,
+  sanitizeSubmissionDeadline,
+} from '../utils/submissionDeadline';
 
 const COL_DOCTORS = 'doctors';
 const COL_SPECIALTIES = 'specialties';
@@ -130,6 +135,7 @@ function serializeSystemConfig(
   const trialStartedAt = isTrialMode ? (settings.trialStartedAt ?? null) : null;
   const trialStartedBy = isTrialMode ? (settings.trialStartedBy ?? null) : null;
   const minPreferences = resolveMinPreferences(settings.minPreferences);
+  const submissionDeadline = sanitizeSubmissionDeadline(settings.submissionDeadline);
 
   const normalizedSettings: SystemSettings = {
     ...settings,
@@ -139,6 +145,7 @@ function serializeSystemConfig(
     trialSeatsBackup,
     trialStartedAt,
     trialStartedBy,
+    submissionDeadline,
   };
 
   return {
@@ -148,6 +155,7 @@ function serializeSystemConfig(
     trialSeatsBackup,
     trialStartedAt,
     trialStartedBy,
+    submissionDeadline,
     settings: normalizedSettings,
     tieResolutions: { ...tieResolutions },
     adminUsers: adminUsers.map(serializeAdminUser),
@@ -433,6 +441,7 @@ export function subscribeToFirestoreState(
         trialSeatsBackup?: unknown;
         trialStartedAt?: unknown;
         trialStartedBy?: unknown;
+        submissionDeadline?: unknown;
         settings?: SystemSettings;
         tieResolutions?: Record<string, string[]>;
         adminUsers?: unknown;
@@ -456,6 +465,11 @@ export function subscribeToFirestoreState(
       const resolvedTrialStartedBy = resolvedTrialMode
         ? String(data.trialStartedBy ?? data.settings?.trialStartedBy ?? '') || null
         : null;
+      const resolvedSubmissionDeadline = sanitizeSubmissionDeadline(
+        data.submissionDeadline !== undefined
+          ? data.submissionDeadline
+          : data.settings?.submissionDeadline
+      );
 
       if (data.settings) {
         callbacks.onSystemConfigSnapshot(
@@ -467,6 +481,7 @@ export function subscribeToFirestoreState(
             trialSeatsBackup: resolvedTrialBackup,
             trialStartedAt: resolvedTrialStartedAt,
             trialStartedBy: resolvedTrialStartedBy,
+            submissionDeadline: resolvedSubmissionDeadline,
           },
           data.tieResolutions ?? {},
           adminUsers
@@ -848,6 +863,194 @@ export async function updateMinPreferencesInCloud(
       error,
       OperationType.UPDATE,
       `${COL_SYSTEM}/${DOC_SYSTEM_CONFIG}:minPreferences`
+    );
+    throw error;
+  }
+}
+
+export async function updateSubmissionDeadlineInCloud(
+  nextDeadlineIso: string | null,
+  currentSettings: SystemSettings,
+  tieResolutions: Record<string, string[]>,
+  adminUsers: AdminUser[],
+  log: AuditLogEntry
+): Promise<SystemSettings> {
+  const normalizedDeadline = sanitizeSubmissionDeadline(nextDeadlineIso);
+  try {
+    const systemRef = doc(db, COL_SYSTEM, DOC_SYSTEM_CONFIG);
+    const systemSnap = await getDocFromServer(systemRef);
+    const preservedPassword = systemSnap.exists()
+      ? resolveAdminPasswordFromDoc(systemSnap.data())
+      : resolveAdminPasswordFromDoc({ settings: currentSettings });
+
+    const nextSettings: SystemSettings = {
+      ...currentSettings,
+      adminPassword: preservedPassword,
+      submissionDeadline: normalizedDeadline,
+    };
+
+    const ops: BatchOp[] = [
+      systemSnap.exists()
+        ? {
+            type: 'update',
+            ref: systemRef,
+            data: {
+              submissionDeadline: normalizedDeadline,
+              settings: nextSettings,
+              updatedAt: new Date().toISOString(),
+            },
+          }
+        : {
+            type: 'set',
+            ref: systemRef,
+            data: serializeSystemConfig(nextSettings, tieResolutions, adminUsers),
+          },
+      {
+        type: 'set',
+        ref: doc(db, COL_AUDIT_LOGS, log.id),
+        data: serializeAuditLog(log),
+      },
+    ];
+
+    await commitBatchInChunks(ops);
+    return nextSettings;
+  } catch (error) {
+    logFirestoreError(
+      error,
+      OperationType.UPDATE,
+      `${COL_SYSTEM}/${DOC_SYSTEM_CONFIG}:submissionDeadline`
+    );
+    throw error;
+  }
+}
+
+export interface AutoCloseSubmissionCloudResult {
+  closed: boolean;
+  alreadyClosed: boolean;
+  nextSettings?: SystemSettings;
+  auditLog?: AuditLogEntry;
+}
+
+/**
+ * Idempotently closes submission in Firestore when the scheduled deadline reaches 00:00:00.
+ * Verifies authoritative server state first and writes a deterministic audit log ID so concurrent
+ * browsers never produce duplicate audit entries.
+ */
+export async function autoCloseSubmissionOnDeadlineInCloud(
+  deadlineIso: string,
+  currentSettings: SystemSettings,
+  tieResolutions: Record<string, string[]>,
+  adminUsers: AdminUser[]
+): Promise<AutoCloseSubmissionCloudResult> {
+  const normalizedTarget = sanitizeSubmissionDeadline(deadlineIso);
+  if (!normalizedTarget) {
+    return { closed: false, alreadyClosed: false };
+  }
+
+  try {
+    const systemRef = doc(db, COL_SYSTEM, DOC_SYSTEM_CONFIG);
+    const systemSnap = await getDocFromServer(systemRef);
+
+    if (systemSnap.exists()) {
+      const serverData = systemSnap.data() as {
+        submissionDeadline?: unknown;
+        settings?: SystemSettings;
+      };
+      const serverSettings = serverData.settings ?? currentSettings;
+      const serverDeadline = sanitizeSubmissionDeadline(
+        serverData.submissionDeadline !== undefined
+          ? serverData.submissionDeadline
+          : serverSettings?.submissionDeadline
+      );
+
+      if (!serverSettings.submissionOpen || serverSettings.isFinalized) {
+        return { closed: false, alreadyClosed: true };
+      }
+      if (!serverDeadline || serverDeadline !== normalizedTarget) {
+        return { closed: false, alreadyClosed: true };
+      }
+      if (Date.now() < Date.parse(serverDeadline)) {
+        return { closed: false, alreadyClosed: false };
+      }
+
+      const preservedPassword = resolveAdminPasswordFromDoc(serverData);
+      const nextSettings: SystemSettings = {
+        ...serverSettings,
+        adminPassword: preservedPassword,
+        submissionOpen: false,
+        submissionDeadline: null,
+      };
+
+      const log: AuditLogEntry = {
+        id: buildAutoCloseAuditLogId(serverDeadline),
+        timestamp: new Date().toISOString(),
+        actorRole: 'system',
+        actorName: 'النظام الإلكتروني',
+        actionType: 'SUBMISSION_AUTO_CLOSED',
+        summary: buildAutoCloseAuditSummary(serverDeadline),
+      };
+
+      await commitBatchInChunks([
+        {
+          type: 'update',
+          ref: systemRef,
+          data: {
+            submissionDeadline: null,
+            settings: nextSettings,
+            updatedAt: new Date().toISOString(),
+          },
+        },
+        {
+          type: 'set',
+          ref: doc(db, COL_AUDIT_LOGS, log.id),
+          data: serializeAuditLog(log),
+        },
+      ]);
+
+      return { closed: true, alreadyClosed: false, nextSettings, auditLog: log };
+    }
+
+    // Fallback when system/config does not yet exist in cloud
+    if (!currentSettings.submissionOpen || currentSettings.isFinalized) {
+      return { closed: false, alreadyClosed: true };
+    }
+    if (Date.now() < Date.parse(normalizedTarget)) {
+      return { closed: false, alreadyClosed: false };
+    }
+
+    const nextSettings: SystemSettings = {
+      ...currentSettings,
+      submissionOpen: false,
+      submissionDeadline: null,
+    };
+    const log: AuditLogEntry = {
+      id: buildAutoCloseAuditLogId(normalizedTarget),
+      timestamp: new Date().toISOString(),
+      actorRole: 'system',
+      actorName: 'النظام الإلكتروني',
+      actionType: 'SUBMISSION_AUTO_CLOSED',
+      summary: buildAutoCloseAuditSummary(normalizedTarget),
+    };
+
+    await commitBatchInChunks([
+      {
+        type: 'set',
+        ref: systemRef,
+        data: serializeSystemConfig(nextSettings, tieResolutions, adminUsers),
+      },
+      {
+        type: 'set',
+        ref: doc(db, COL_AUDIT_LOGS, log.id),
+        data: serializeAuditLog(log),
+      },
+    ]);
+
+    return { closed: true, alreadyClosed: false, nextSettings, auditLog: log };
+  } catch (error) {
+    logFirestoreError(
+      error,
+      OperationType.UPDATE,
+      `${COL_SYSTEM}/${DOC_SYSTEM_CONFIG}:autoClose`
     );
     throw error;
   }
