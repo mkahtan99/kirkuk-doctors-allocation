@@ -3,8 +3,8 @@ import {
   Lock,
   ArrowUp,
   ArrowDown,
+  ChevronsUp,
   Plus,
-  Trash2,
   Save,
   LogOut,
   GripVertical,
@@ -17,6 +17,8 @@ import {
   ChevronDown,
   X,
   KeyRound,
+  FileCheck2,
+  Info,
 } from 'lucide-react';
 import {
   AllocationResult,
@@ -47,6 +49,16 @@ import {
   getActiveDoctors,
   isDoctorActive,
 } from '../utils/doctorStatus';
+import {
+  buildSubmissionReceiptData,
+  computeSpecialtyCompetitionStats,
+  formatExactGpa,
+  movePreferenceByOffset,
+  movePreferenceToTop,
+  SpecialtyCompetitionLevel,
+  SubmissionReceiptData,
+} from '../utils/doctorPortalEnhancements';
+import { SubmissionReceiptModal } from './SubmissionReceiptModal';
 
 interface DoctorPortalViewProps {
   doctors: Doctor[];
@@ -172,6 +184,10 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
   const [isUpdatingPwd, setIsUpdatingPwd] = useState(false);
   const [pwdSuccessBanner, setPwdSuccessBanner] = useState<string | null>(null);
 
+  // Official Submission Confirmation Receipt modal state
+  const [activeReceipt, setActiveReceipt] = useState<SubmissionReceiptData | null>(null);
+  const [lastSavedReceipt, setLastSavedReceipt] = useState<SubmissionReceiptData | null>(null);
+
   const loadedDoctorIdRef = useRef<string | null>(null);
 
   // Load preferences ONLY once when doctor changes/logs in, isolated from background onSnapshot updates
@@ -188,6 +204,8 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
       setCurrentPwdInput('');
       setNewPwdInput('');
       setConfirmPwdInput('');
+      setActiveReceipt(null);
+      setLastSavedReceipt(null);
       return;
     }
 
@@ -203,6 +221,8 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
       setSaveBanner(null);
       setSaveError(null);
       setPwdSuccessBanner(null);
+      setActiveReceipt(null);
+      setLastSavedReceipt(null);
 
       if (reconciled.isRestoredFromDraft) {
         setRestoredDraftNotice(
@@ -229,6 +249,12 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
   const specialtyMap = useMemo(
     () => new Map(specialties.map((s) => [s.id, s])),
     [specialties]
+  );
+
+  const competitionBySpecId = useMemo(
+    () =>
+      computeSpecialtyCompetitionStats(specialties, activeDoctors, allocation, currentDoctor),
+    [specialties, activeDoctors, allocation, currentDoctor]
   );
 
   const canEdit = settings.submissionOpen && !settings.isFinalized;
@@ -297,11 +323,14 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
 
   const handleMove = (index: number, direction: -1 | 1) => {
     if (!canEdit) return;
-    const target = index + direction;
-    if (target < 0 || target >= draftPreferences.length) return;
-    const next = [...draftPreferences];
-    const [moved] = next.splice(index, 1);
-    next.splice(target, 0, moved);
+    const next = movePreferenceByOffset(draftPreferences, index, direction);
+    setDraftPreferences(next);
+    setSaveBanner(null);
+  };
+
+  const handleMoveToTop = (index: number) => {
+    if (!canEdit || index <= 0) return;
+    const next = movePreferenceToTop(draftPreferences, index);
     setDraftPreferences(next);
     setSaveBanner(null);
   };
@@ -337,6 +366,30 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
     setSaveBanner(null);
   };
 
+  const handleOpenSavedReceipt = () => {
+    if (!currentDoctor || currentDoctor.preferences.length === 0) return;
+    if (
+      lastSavedReceipt &&
+      lastSavedReceipt.doctorId === currentDoctor.id &&
+      arePreferencesEqual(
+        lastSavedReceipt.preferences.map((p) => p.specialtyId),
+        currentDoctor.preferences
+      )
+    ) {
+      setActiveReceipt(lastSavedReceipt);
+      return;
+    }
+    const receipt = buildSubmissionReceiptData({
+      doctor: currentDoctor,
+      dynamicRank: dynamicRankByDoctorId.get(currentDoctor.id) ?? currentDoctor.seq,
+      preferences: currentDoctor.preferences,
+      specialties,
+      savedAt: new Date(),
+    });
+    setLastSavedReceipt(receipt);
+    setActiveReceipt(receipt);
+  };
+
   const handleSave = async () => {
     if (
       !currentDoctor ||
@@ -351,8 +404,10 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
     setSaveBanner(null);
     setSaveError(null);
 
+    const savedPreferencesSnapshot = [...draftPreferences];
+
     try {
-      const res = await onSavePreferences(currentDoctor.id, draftPreferences);
+      const res = await onSavePreferences(currentDoctor.id, savedPreferencesSnapshot);
       if (res && typeof res === 'object' && 'ok' in res && !res.ok) {
         setSaveError(res.error || 'تعذر حفظ الرغبات. يرجى المحاولة مرة أخرى.');
         setIsSaving(false);
@@ -363,6 +418,15 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
       setSaveBanner(
         'تم حفظ ترتيب رغباتك وإعادة احتساب التوزيع الإلكتروني العام بنجاح.'
       );
+      const receipt = buildSubmissionReceiptData({
+        doctor: currentDoctor,
+        dynamicRank: dynamicRankByDoctorId.get(currentDoctor.id) ?? currentDoctor.seq,
+        preferences: savedPreferencesSnapshot,
+        specialties,
+        savedAt: new Date(),
+      });
+      setLastSavedReceipt(receipt);
+      setActiveReceipt(receipt);
     } catch (err) {
       setSaveError(
         err instanceof Error
@@ -712,6 +776,18 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+            {currentDoctor.preferences.length > 0 && (
+              <button
+                type="button"
+                onClick={handleOpenSavedReceipt}
+                data-testid="open-submission-receipt-button"
+                className="inline-flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100"
+              >
+                <FileCheck2 className="h-3.5 w-3.5" />
+                <span>إيصال التقديم</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={handleOpenPwdModal}
@@ -818,10 +894,22 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
       {saveBanner && (
         <div
           role="status"
-          className="flex items-center gap-3 rounded-xl border border-emerald-300 bg-emerald-50 p-4 text-sm font-medium text-emerald-950"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-300 bg-emerald-50 p-4 text-sm font-medium text-emerald-950"
         >
-          <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-700" />
-          <span>{saveBanner}</span>
+          <div className="flex items-center gap-2.5">
+            <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-700" />
+            <span>{saveBanner}</span>
+          </div>
+          {currentDoctor.preferences.length > 0 && (
+            <button
+              type="button"
+              onClick={handleOpenSavedReceipt}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+            >
+              <FileCheck2 className="h-3.5 w-3.5" />
+              <span>عرض إيصال التقديم</span>
+            </button>
+          )}
         </div>
       )}
 
@@ -911,7 +999,7 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
                       setDragIndex(null);
                       setDragOverIndex(null);
                     }}
-                    className={`flex items-center justify-between gap-3 rounded-lg border px-3.5 py-2.5 transition-colors ${
+                    className={`flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between rounded-lg border px-3.5 py-2.5 transition-colors ${
                       isDragging
                         ? 'border-teal-600 bg-teal-50/70 opacity-60'
                         : isDragOver
@@ -925,13 +1013,13 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
                       {canEdit && (
                         <GripVertical
                           aria-hidden="true"
-                          className="h-4 w-4 shrink-0 cursor-grab text-slate-400"
+                          className="hidden sm:block h-4 w-4 shrink-0 cursor-grab text-slate-400"
                         />
                       )}
                       <span className="font-mono-tabular flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-slate-900 text-xs font-bold text-white">
                         {idx + 1}
                       </span>
-                      <div className="min-w-0">
+                      <div className="min-w-0 flex-1">
                         <p className="text-sm font-semibold text-slate-900 truncate">
                           {spec.name}
                         </p>
@@ -943,13 +1031,28 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1 shrink-0">
+                    {/* Mobile-First Touch Quick Reorder & Remove Controls */}
+                    <div className="flex items-center justify-end gap-1.5 shrink-0 pt-1 border-t border-slate-100 sm:pt-0 sm:border-t-0">
+                      <button
+                        type="button"
+                        disabled={!canEdit || idx === 0}
+                        onClick={() => handleMoveToTop(idx)}
+                        data-testid={`move-top-${specId}`}
+                        aria-label={`نقل ${spec.name} للمرتبة الأولى`}
+                        title="نقل سريع للمرتبة الأولى (#1)"
+                        className="inline-flex min-h-[36px] items-center justify-center gap-0.5 rounded-lg border border-teal-200 bg-teal-50/70 px-2.5 text-xs font-bold text-teal-800 transition-colors hover:bg-teal-100 active:scale-95 disabled:border-slate-200 disabled:bg-white disabled:text-slate-400 disabled:opacity-40"
+                      >
+                        <ChevronsUp className="h-3.5 w-3.5" />
+                        <span className="font-mono-tabular">#1</span>
+                      </button>
                       <button
                         type="button"
                         disabled={!canEdit || idx === 0}
                         onClick={() => handleMove(idx, -1)}
+                        data-testid={`move-up-${specId}`}
                         aria-label={`تحريك ${spec.name} للأعلى`}
-                        className="rounded-md border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-35"
+                        title="تحريك للأعلى"
+                        className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 transition-colors hover:bg-slate-100 active:scale-95 disabled:opacity-35"
                       >
                         <ArrowUp className="h-4 w-4" />
                       </button>
@@ -957,8 +1060,10 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
                         type="button"
                         disabled={!canEdit || idx === draftPreferences.length - 1}
                         onClick={() => handleMove(idx, 1)}
+                        data-testid={`move-down-${specId}`}
                         aria-label={`تحريك ${spec.name} للأسفل`}
-                        className="rounded-md border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-35"
+                        title="تحريك للأسفل"
+                        className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 transition-colors hover:bg-slate-100 active:scale-95 disabled:opacity-35"
                       >
                         <ArrowDown className="h-4 w-4" />
                       </button>
@@ -966,10 +1071,12 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
                         type="button"
                         disabled={!canEdit}
                         onClick={() => handleRemovePref(specId)}
+                        data-testid={`remove-pref-${specId}`}
                         aria-label={`حذف ${spec.name} من الرغبات`}
-                        className="rounded-md border border-slate-200 bg-white p-1.5 text-red-600 hover:bg-red-50 disabled:opacity-35"
+                        title="حذف من قائمة الرغبات"
+                        className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border border-red-200 bg-red-50/50 text-red-600 transition-colors hover:bg-red-100 active:scale-95 disabled:opacity-35"
                       >
-                        <Trash2 className="h-4 w-4" />
+                        <X className="h-4 w-4" />
                       </button>
                     </div>
                   </div>
@@ -1045,12 +1152,24 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
           <div className="border-b border-slate-200 px-5 py-4 space-y-3">
             <div>
               <h2 className="font-display text-base font-bold text-slate-900">
-                الاختصاصات المتاحة (32)
+                الاختصاصات المتاحة ({specialties.length})
               </h2>
               <p className="text-xs text-slate-500">
                 انقر على زر الإضافة لإدراج الاختصاص في قائمة رغباتك.
               </p>
             </div>
+
+            <div
+              data-testid="competition-disclaimer-note"
+              className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] leading-relaxed text-slate-600"
+            >
+              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-teal-700" />
+              <span>
+                مؤشرات الإقبال والمنافسة تقديرية ومبنية على التوزيع الحي اللحظي، وقد تتغير بدخول
+                أو تعديل رغبات بقية الأطباء.
+              </span>
+            </div>
+
             <div className="relative">
               <Search className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <label htmlFor="doctor-spec-search" className="sr-only">
@@ -1067,41 +1186,109 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
             </div>
           </div>
 
-          <div className="max-h-[540px] overflow-y-auto divide-y divide-slate-100">
+          <div className="max-h-[580px] overflow-y-auto divide-y divide-slate-100">
             {availableSpecialties.map((spec) => {
               const isAdded = draftPreferences.includes(spec.id);
+              const comp = competitionBySpecId[spec.id];
+
+              const competitionStyles: Record<
+                SpecialtyCompetitionLevel,
+                { badge: string; dot: string }
+              > = {
+                high: {
+                  badge: 'border-emerald-200 bg-emerald-50 text-emerald-800',
+                  dot: 'bg-emerald-500',
+                },
+                close: {
+                  badge: 'border-amber-200 bg-amber-50 text-amber-800',
+                  dot: 'bg-amber-500',
+                },
+                low: {
+                  badge: 'border-red-200 bg-red-50 text-red-800',
+                  dot: 'bg-red-500',
+                },
+                unavailable: {
+                  badge: 'border-slate-200 bg-slate-100 text-slate-600',
+                  dot: 'bg-slate-400',
+                },
+              };
+
+              const style = competitionStyles[comp?.level ?? 'unavailable'];
+
               return (
                 <div
                   key={spec.id}
-                  className="flex items-center justify-between gap-3 px-4 py-3 hover:bg-slate-50"
+                  data-testid={`specialty-pool-row-${spec.id}`}
+                  className="px-4 py-3 hover:bg-slate-50 space-y-2"
                 >
-                  <div className="min-w-0">
-                    <p className="text-sm font-medium text-slate-900 truncate">
-                      <span className="font-mono-tabular text-xs text-slate-400 ml-1.5">
+                  <div className="flex items-center justify-between gap-2.5">
+                    <p className="text-sm font-semibold text-slate-900 truncate min-w-0">
+                      <span className="font-mono-tabular text-xs font-normal text-slate-400 ml-1.5">
                         {String(spec.order).padStart(2, '0')}
                       </span>
                       {spec.name}
                     </p>
-                    <p className="text-xs text-slate-500 tabular-nums">
-                      {spec.seats === 0 ? '0 مقعد (للعرض فقط)' : `${spec.seats} مقعد`}
-                    </p>
+
+                    {isAdded ? (
+                      <span className="text-xs font-semibold text-teal-700 whitespace-nowrap shrink-0">
+                        مضاف (#{draftPreferences.indexOf(spec.id) + 1})
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={!canEdit}
+                        onClick={() => handleAddPref(spec.id)}
+                        aria-label={`إضافة ${spec.name} للرغبات`}
+                        className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:border-teal-700 hover:text-teal-800 disabled:opacity-40 whitespace-nowrap shrink-0"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>إضافة</span>
+                      </button>
+                    )}
                   </div>
 
-                  {isAdded ? (
-                    <span className="text-xs font-semibold text-teal-700 whitespace-nowrap shrink-0">
-                      مضاف (#{draftPreferences.indexOf(spec.id) + 1})
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={!canEdit}
-                      onClick={() => handleAddPref(spec.id)}
-                      aria-label={`إضافة ${spec.name} للرغبات`}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:border-teal-700 hover:text-teal-800 disabled:opacity-40 whitespace-nowrap shrink-0"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      <span>إضافة</span>
-                    </button>
+                  {/* Live Demand & Estimated Competition Badges */}
+                  {comp && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span
+                        data-testid={`spec-demand-badge-${spec.id}`}
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 font-medium text-slate-700 tabular-nums"
+                      >
+                        <span>المقاعد:</span>
+                        <strong className="font-mono-tabular text-slate-900">
+                          {comp.totalSeats}
+                        </strong>
+                        <span className="text-slate-300">|</span>
+                        <span>رغبة أولى:</span>
+                        <strong className="font-mono-tabular text-slate-900">
+                          {comp.firstChoiceCount}
+                        </strong>
+                      </span>
+
+                      <span
+                        data-testid={`spec-competition-badge-${spec.id}`}
+                        data-competition-level={comp.level}
+                        title={
+                          comp.cutoffGpa !== null && comp.totalSeats > 0
+                            ? `أقل معدل مقبول حالياً: ${formatExactGpa(comp.cutoffGpa)}`
+                            : comp.label
+                        }
+                        className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-semibold ${style.badge}`}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={`h-1.5 w-1.5 rounded-full shrink-0 ${style.dot}`}
+                        />
+                        <span>{comp.label}</span>
+                        {comp.cutoffGpa !== null &&
+                          comp.totalSeats > 0 &&
+                          comp.remainingSeats === 0 && (
+                            <span className="font-mono-tabular opacity-80">
+                              ({formatExactGpa(comp.cutoffGpa)})
+                            </span>
+                          )}
+                      </span>
+                    </div>
                   )}
                 </div>
               );
@@ -1285,6 +1472,12 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Official Submission Confirmation Receipt Modal (Portal) */}
+      <SubmissionReceiptModal
+        receipt={activeReceipt}
+        onClose={() => setActiveReceipt(null)}
+      />
     </div>
   );
 };
