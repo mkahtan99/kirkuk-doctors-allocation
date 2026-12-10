@@ -12,7 +12,6 @@ import { runGlobalAllocation } from './engine/allocator';
 import { testFirestoreConnection } from './firebase';
 import {
   addSpecialtyInCloud,
-  applyApprovedSeatPlanInCloud,
   approveTrialSeatsModeInCloud,
   autoCloseSubmissionOnDeadlineInCloud,
   batchUpdateDoctorsInCloud,
@@ -20,6 +19,7 @@ import {
   changeDoctorPasswordInCloud,
   deleteDoctorInCloud,
   executeDangerResetInCloud,
+  recordDoctorDeviceAndDetectIntruderInCloud,
   replaceAllDoctorsInCloud,
   replaceFullStateInCloud,
   revertTrialSeatsModeInCloud,
@@ -33,6 +33,7 @@ import {
   subscribeToFirestoreState,
   SyncMissingDoctorsResult,
   syncMissingSeedDoctorsToFirestore,
+  updateDoctorActiveSessionInCloud,
   updateMinPreferencesInCloud,
   updateSpecialtyDetailsInCloud,
   updateSpecialtyInCloud,
@@ -47,6 +48,7 @@ import {
   AuditActorRole,
   AuditLogEntry,
   Doctor,
+  DoctorDeviceInfo,
   SpecialtyTag,
   SystemState,
 } from './types/allocation';
@@ -71,6 +73,7 @@ import {
   clearPersistentDoctorSession,
   computeMainAdminSessionFingerprint,
   computeSubAdminSessionFingerprint,
+  getStoredDoctorActiveSessionId,
   hasRememberedAdminSession,
   hasRememberedDoctorSession,
   loadInitialAdminSession,
@@ -80,6 +83,11 @@ import {
   verifyPersistentAdminSession,
   verifyPersistentDoctorSession,
 } from './utils/persistentSession';
+import {
+  collectDeviceFingerprint,
+  generateActiveSessionId,
+  isDifferentDeviceInfo,
+} from './utils/deviceFingerprint';
 import {
   buildDoctorPasswordAuditSummary,
   validateDoctorPasswordChange,
@@ -158,6 +166,11 @@ export default function App() {
   const [loggedInDoctorId, setLoggedInDoctorId] = useState<string | null>(
     initialDoctorBoot.doctorId
   );
+  const [activeDoctorSessionId, setActiveDoctorSessionId] = useState<string | null>(
+    () => getStoredDoctorActiveSessionId()
+  );
+  const [previousDeviceLoginWarning, setPreviousDeviceLoginWarning] =
+    useState<DoctorDeviceInfo | null>(null);
   const [doctorSessionNotice, setDoctorSessionNotice] = useState<string | null>(
     initialDoctorBoot.expiredNotice
   );
@@ -299,18 +312,25 @@ export default function App() {
     }
   }, [state.settings.adminPassword, state.adminUsers]);
 
-  // Immediately kick out any logged-in doctor if deactivated, password changed, or session expired
+  // Immediately kick out any logged-in doctor if deactivated, password changed, session expired, or logged in from another device
   useEffect(() => {
     if (!loggedInDoctorId) return;
-    const check = verifyPersistentDoctorSession(loggedInDoctorId, state.doctors);
+    const check = verifyPersistentDoctorSession(
+      loggedInDoctorId,
+      state.doctors,
+      Date.now(),
+      activeDoctorSessionId
+    );
     if (!check.valid) {
       setLoggedInDoctorId(null);
+      setActiveDoctorSessionId(null);
+      setPreviousDeviceLoginWarning(null);
       clearPersistentDoctorSession();
       if (check.notice) {
         setDoctorSessionNotice(check.notice);
       }
     }
-  }, [loggedInDoctorId, state.doctors]);
+  }, [loggedInDoctorId, state.doctors, activeDoctorSessionId]);
 
   const syncWithCloud = (promise: Promise<unknown>) => {
     void promise
@@ -404,6 +424,20 @@ export default function App() {
       await saveDoctorPreferencesInCloud(updatedDoc, log);
       setCloudStatus('connected');
       setCloudStatusDetail('متصل لحظياً بقاعدة بيانات Cloud Firestore');
+      void collectDeviceFingerprint().then((deviceInfo) =>
+        recordDoctorDeviceAndDetectIntruderInCloud(
+          updatedDoc,
+          deviceInfo,
+          'preferences_updated'
+        ).then(({ intruderAlerts }) => {
+          if (intruderAlerts.length > 0) {
+            setState((curr) => ({
+              ...curr,
+              auditLogs: [...intruderAlerts, ...curr.auditLogs],
+            }));
+          }
+        })
+      );
       return { ok: true };
     } catch (err) {
       console.error('Failed to sync doctor preferences to Firestore:', err);
@@ -994,55 +1028,6 @@ export default function App() {
       return {
         ok: false,
         error: 'تعذر تحديث بيانات الاختصاص في قاعدة البيانات السحابية. تحقق من الاتصال وحاول مجدداً.',
-      };
-    }
-  };
-
-  const handleApplyApprovedSeatPlan = async (): Promise<{
-    ok: boolean;
-    error?: string;
-    updatedCount?: number;
-    addedCount?: number;
-    zeroedCount?: number;
-    totalSeats?: number;
-  }> => {
-    if (!isMainAdminSession(adminSessionRef.current)) {
-      return {
-        ok: false,
-        error: 'تطبيق خطة المقاعد المعتمدة متاح للمدير الرئيسي فقط.',
-      };
-    }
-    const actorName = formatAdminActorName(adminSessionRef.current);
-    const log = makeLog(
-      'admin',
-      actorName,
-      'SEATS_UPDATED',
-      'تطبيق خطة المقاعد المعتمدة الرسمية (27 اختصاصاً بإجمالي 142 مقعداً) وتصفير الاختصاصات السابقة خارج الخطة.'
-    );
-    try {
-      const res = await applyApprovedSeatPlanInCloud(log);
-      setState((curr) => ({
-        ...curr,
-        specialties: res.nextSpecialties,
-        auditLogs: [log, ...curr.auditLogs],
-      }));
-      setCloudStatus('connected');
-      setCloudStatusDetail('متصل لحظياً بقاعدة بيانات Cloud Firestore');
-      return {
-        ok: true,
-        updatedCount: res.updatedCount,
-        addedCount: res.addedCount,
-        zeroedCount: res.zeroedCount,
-        totalSeats: res.totalSeats,
-      };
-    } catch (err) {
-      setCloudStatus('disconnected');
-      setCloudStatusDetail(
-        err instanceof Error ? err.message : 'تعذر تطبيق خطة المقاعد في Firestore'
-      );
-      return {
-        ok: false,
-        error: 'تعذر تطبيق خطة المقاعد المعتمدة في قاعدة البيانات السحابية. تحقق من الاتصال وحاول مجدداً.',
       };
     }
   };
@@ -1919,17 +1904,58 @@ export default function App() {
             settings={state.settings}
             loggedInDoctorId={loggedInDoctorId}
             doctorSessionNotice={doctorSessionNotice}
+            previousDeviceLoginWarning={previousDeviceLoginWarning}
+            onDismissPreviousDeviceWarning={() => setPreviousDeviceLoginWarning(null)}
             onClearDoctorSessionNotice={() => setDoctorSessionNotice(null)}
             onLoginDoctor={(id, rememberMe = true) => {
               setDoctorSessionNotice(null);
+              setPreviousDeviceLoginWarning(null);
+              const newSessionId = generateActiveSessionId();
+              setActiveDoctorSessionId(newSessionId);
               setLoggedInDoctorId(id);
               const docObj = stateRef.current.doctors.find((d) => d.id === id);
               if (docObj) {
-                savePersistentDoctorSession(docObj, rememberMe);
+                savePersistentDoctorSession(docObj, rememberMe, Date.now(), newSessionId);
+                void collectDeviceFingerprint().then(async (deviceInfo) => {
+                  if (isDifferentDeviceInfo(docObj.lastDeviceInfo, deviceInfo)) {
+                    setPreviousDeviceLoginWarning(docObj.lastDeviceInfo ?? null);
+                  }
+                  setState((curr) => ({
+                    ...curr,
+                    doctors: curr.doctors.map((d) =>
+                      d.id === id
+                        ? {
+                            ...d,
+                            activeSessionId: newSessionId,
+                            lastDeviceInfo: deviceInfo,
+                          }
+                        : d
+                    ),
+                  }));
+                  try {
+                    await updateDoctorActiveSessionInCloud(id, newSessionId, deviceInfo);
+                  } catch {
+                    // Non-fatal if offline; local session remains active
+                  }
+                  const { intruderAlerts } =
+                    await recordDoctorDeviceAndDetectIntruderInCloud(
+                      docObj,
+                      deviceInfo,
+                      'login'
+                    );
+                  if (intruderAlerts.length > 0) {
+                    setState((curr) => ({
+                      ...curr,
+                      auditLogs: [...intruderAlerts, ...curr.auditLogs],
+                    }));
+                  }
+                });
               }
             }}
             onLogoutDoctor={() => {
               setLoggedInDoctorId(null);
+              setActiveDoctorSessionId(null);
+              setPreviousDeviceLoginWarning(null);
               clearPersistentDoctorSession();
             }}
             onSavePreferences={handleSaveDoctorPreferences}
@@ -1963,7 +1989,6 @@ export default function App() {
             onToggleSpecialtyTag={handleToggleSpecialtyTag}
             onAddSpecialty={handleAddSpecialty}
             onUpdateSpecialtyDetails={handleUpdateSpecialtyDetails}
-            onApplyApprovedSeatPlan={handleApplyApprovedSeatPlan}
             onStartTrialMode={handleStartTrialMode}
             onRevertTrialMode={handleRevertTrialMode}
             onApproveTrialMode={handleApproveTrialMode}

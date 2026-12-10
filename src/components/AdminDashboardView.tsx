@@ -143,14 +143,6 @@ interface AdminDashboardViewProps {
     name: string,
     seats: number
   ) => Promise<{ ok: boolean; error?: string }>;
-  onApplyApprovedSeatPlan: () => Promise<{
-    ok: boolean;
-    error?: string;
-    updatedCount?: number;
-    addedCount?: number;
-    zeroedCount?: number;
-    totalSeats?: number;
-  }>;
   onStartTrialMode: () => Promise<{
     ok: boolean;
     error?: string;
@@ -218,7 +210,6 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   onToggleSpecialtyTag,
   onAddSpecialty,
   onUpdateSpecialtyDetails,
-  onApplyApprovedSeatPlan,
   onStartTrialMode,
   onRevertTrialMode,
   onApproveTrialMode,
@@ -293,8 +284,6 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [specialtySeatsInput, setSpecialtySeatsInput] = useState('1');
   const [specialtyModalError, setSpecialtyModalError] = useState<string | null>(null);
   const [isSavingSpecialty, setIsSavingSpecialty] = useState(false);
-  const [isApprovedPlanModalOpen, setIsApprovedPlanModalOpen] = useState(false);
-  const [isApplyingApprovedPlan, setIsApplyingApprovedPlan] = useState(false);
 
   const openAddSpecialtyModal = () => {
     setSpecialtyModalMode('add');
@@ -343,9 +332,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
   // Audit log filter
   const [logSearch, setLogSearch] = useState('');
-  const [logRoleFilter, setLogRoleFilter] = useState<'all' | AuditLogEntry['actorRole']>(
-    'all'
-  );
+  const [logRoleFilter, setLogRoleFilter] = useState<
+    'all' | AuditLogEntry['actorRole'] | 'intruder'
+  >('all');
 
   const excelInputRef = useRef<HTMLInputElement>(null);
   const jsonBackupInputRef = useRef<HTMLInputElement>(null);
@@ -809,9 +798,18 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     (safePageIndex + 1) * effectivePageSize
   );
 
+  const intruderAlerts = useMemo(
+    () => state.auditLogs.filter((log) => log.actionType === 'INTRUDER_ALERT'),
+    [state.auditLogs]
+  );
+
   // Filtered audit logs
   const filteredLogs = state.auditLogs.filter((log) => {
-    if (logRoleFilter !== 'all' && log.actorRole !== logRoleFilter) return false;
+    if (logRoleFilter === 'intruder') {
+      if (log.actionType !== 'INTRUDER_ALERT') return false;
+    } else if (logRoleFilter !== 'all' && log.actorRole !== logRoleFilter) {
+      return false;
+    }
     const q = logSearch.trim().toLowerCase();
     if (!q) return true;
     return (
@@ -2024,17 +2022,6 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                       )}
                     </span>
                   </div>
-                  {adminSession?.kind === 'main_admin' && (
-                    <button
-                      type="button"
-                      data-testid="apply-approved-seat-plan-btn"
-                      onClick={() => setIsApprovedPlanModalOpen(true)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-900 shadow-sm hover:bg-indigo-100 transition-colors whitespace-nowrap"
-                    >
-                      <ListChecks className="h-4 w-4" />
-                      <span>تطبيق خطة المقاعد المعتمدة (142 مقعداً)</span>
-                    </button>
-                  )}
                   <button
                     type="button"
                     data-testid="add-specialty-btn"
@@ -2516,7 +2503,102 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           <div className="space-y-6" data-testid="admin-tab-panel-audit">
             {/* Audit Logs (RBAC: view_audit_logs) */}
             {access.canViewAuditLogs && (
-              <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+              <>
+                <section
+                  data-testid="intruder-alerts-panel"
+                  className="rounded-xl border border-red-200 bg-white overflow-hidden"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-red-100 bg-red-50/70 px-5 py-4">
+                    <div className="flex items-center gap-2.5">
+                      <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-red-100 text-red-700 border border-red-200">
+                        <ShieldAlert className="h-4 w-4" />
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <h2 className="font-display text-base font-bold text-slate-900">
+                            تنبيهات كشف الدخيل وتعدد الأجهزة
+                          </h2>
+                          <span className="rounded-full bg-red-600 px-2 py-0.5 font-mono-tabular text-[11px] font-bold text-white">
+                            {intruderAlerts.length}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-600">
+                          رصد تلقائي لأي تسجيل دخول أو تعديل رغبات يتم من جهاز مرتبط مسبقاً بحساب طبيب آخر.
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  {intruderAlerts.length === 0 ? (
+                    <div className="px-5 py-6 text-center text-xs text-slate-500">
+                      لا توجد تنبيهات تعدد أجهزة أو محاولات دخول مشبوهة مسجلة حتى الآن.
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto max-h-[340px] overflow-y-auto">
+                      <table className="w-full text-right text-xs">
+                        <thead>
+                          <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                            <th className="px-4 py-2.5 font-semibold">الحساب المتأثر</th>
+                            <th className="px-4 py-2.5 font-semibold">
+                              صاحب الجهاز المرتبط مسبقاً (المشتبه به)
+                            </th>
+                            <th className="px-4 py-2.5 font-semibold">درجة التطابق</th>
+                            <th className="px-4 py-2.5 font-semibold">
+                              الوقت وتفاصيل الجهاز
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {intruderAlerts.map((alert) => {
+                            const meta = alert.metadata;
+                            const isConfirmed =
+                              meta?.matchLevel === 'confirmed_device_id';
+                            return (
+                              <tr key={alert.id} className="hover:bg-red-50/30">
+                                <td className="px-4 py-2.5 font-bold text-slate-900">
+                                  {meta?.affectedDoctorName ?? 'غير محدد'}
+                                </td>
+                                <td className="px-4 py-2.5 font-bold text-red-800">
+                                  {meta?.suspectedDoctorName ?? 'غير محدد'}
+                                </td>
+                                <td className="px-4 py-2.5">
+                                  <span
+                                    className={`inline-flex rounded-md border px-2 py-0.5 text-[11px] font-bold ${
+                                      isConfirmed
+                                        ? 'border-red-300 bg-red-100 text-red-900'
+                                        : 'border-amber-300 bg-amber-100 text-amber-900'
+                                    }`}
+                                  >
+                                    {meta?.matchLabel ?? 'تطابق أمني'}
+                                  </span>
+                                </td>
+                                <td className="px-4 py-2.5 text-slate-600">
+                                  <div className="space-y-0.5">
+                                    <div className="font-mono-tabular text-slate-700">
+                                      {new Date(alert.timestamp).toLocaleString('ar-IQ', {
+                                        year: 'numeric',
+                                        month: '2-digit',
+                                        day: '2-digit',
+                                        hour: '2-digit',
+                                        minute: '2-digit',
+                                      })}
+                                    </div>
+                                    <div className="text-[11px] text-slate-500">
+                                      {meta?.deviceLabel ?? alert.summary}
+                                      {meta?.ipAddress ? ` · IP: ${meta.ipAddress}` : ''}
+                                    </div>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </section>
+
+                <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
                 <div className="flex flex-col gap-3 border-b border-slate-200 p-4 sm:flex-row sm:items-center sm:justify-between">
                   <div>
                     <h2 className="font-display text-base font-bold text-slate-900">
@@ -2543,6 +2625,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           ['admin', 'الإدارة'],
                           ['doctor', 'الأطباء'],
                           ['system', 'النظام'],
+                          ['intruder', 'تنبيهات الدخيل'],
                         ] as const
                       ).map(([rk, lbl]) => (
                         <button
@@ -2601,6 +2684,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   </table>
                 </div>
               </section>
+              </>
             )}
 
             {/* Danger Zone Reset & Restore (RBAC: reset_system) */}
@@ -2783,102 +2867,6 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           return res;
         }}
       />
-
-      {isApprovedPlanModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="approved-plan-modal-title"
-        >
-          <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden">
-            <div className="flex items-center justify-between border-b border-slate-200 bg-indigo-50/70 px-5 py-4">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-100 text-indigo-800 border border-indigo-200">
-                  <ListChecks className="h-4 w-4" />
-                </div>
-                <div>
-                  <h3
-                    id="approved-plan-modal-title"
-                    className="font-display text-sm font-bold text-slate-900"
-                  >
-                    تأكيد تطبيق خطة المقاعد المعتمدة (142 مقعداً)
-                  </h3>
-                  <p className="text-[11px] text-slate-600">
-                    مطابقة ذكية مع Firestore وتحديث آمن دون حذف أي مستند.
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  if (!isApplyingApprovedPlan) setIsApprovedPlanModalOpen(false);
-                }}
-                disabled={isApplyingApprovedPlan}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700 disabled:opacity-40"
-                aria-label="إغلاق"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="p-5 space-y-3 text-xs text-slate-700 leading-relaxed">
-              <p>
-                سيقوم النظام الآن بقراءة جميع مستندات <code className="font-mono">specialties</code> الحالية
-                من Firestore ومطابقتها مع الخطة الرسمية (27 اختصاصاً بإجمالي 142 مقعداً):
-              </p>
-              <ul className="list-disc pr-5 space-y-1 text-slate-600">
-                <li>تحديث مقاعد الاختصاصات الـ 27 المطابقة عبر <code className="font-mono">updateDoc</code>.</li>
-                <li>إضافة أي اختصاص جديد غير موجود في قاعدة البيانات عبر <code className="font-mono">setDoc</code> دون تكرار.</li>
-                <li>تصفير مقاعد (<code className="font-mono">seats: 0</code>) جميع الاختصاصات القديمة الأخرى خارج الخطة عبر <code className="font-mono">updateDoc</code> مع إبقائها في قاعدة البيانات.</li>
-                <li>تسجيل العملية بالكامل في سجل التدقيق (<code className="font-mono">auditLogs</code>).</li>
-              </ul>
-
-              <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setIsApprovedPlanModalOpen(false)}
-                  disabled={isApplyingApprovedPlan}
-                  className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-45"
-                >
-                  إلغاء
-                </button>
-                <button
-                  type="button"
-                  data-testid="confirm-apply-approved-plan-btn"
-                  disabled={isApplyingApprovedPlan}
-                  onClick={async () => {
-                    setIsApplyingApprovedPlan(true);
-                    try {
-                      const res = await onApplyApprovedSeatPlan();
-                      if (res.ok) {
-                        setStatusNotice({
-                          type: 'success',
-                          text: `تم تطبيق خطة المقاعد المعتمدة بنجاح (${res.totalSeats ?? 142} مقعداً): تم تحديث ${res.updatedCount ?? 0} اختصاصاً، وإضافة ${res.addedCount ?? 0}، وتصفير ${res.zeroedCount ?? 0} اختصاصاً قديماً.`,
-                        });
-                        setIsApprovedPlanModalOpen(false);
-                      } else {
-                        setStatusNotice({
-                          type: 'error',
-                          text: res.error ?? 'تعذر تطبيق خطة المقاعد المعتمدة.',
-                        });
-                        setIsApprovedPlanModalOpen(false);
-                      }
-                    } finally {
-                      setIsApplyingApprovedPlan(false);
-                    }
-                  }}
-                  className="rounded-lg bg-indigo-700 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-800 disabled:opacity-45"
-                >
-                  {isApplyingApprovedPlan
-                    ? 'جارٍ تطبيق الخطة على Firestore...'
-                    : 'تأكيد وتطبيق الخطة الآن'}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
 
       {specialtyModalMode && (
         <div

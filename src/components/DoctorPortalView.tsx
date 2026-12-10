@@ -23,6 +23,7 @@ import {
 import {
   AllocationResult,
   Doctor,
+  DoctorDeviceInfo,
   Specialty,
   SystemSettings,
 } from '../types/allocation';
@@ -67,6 +68,8 @@ interface DoctorPortalViewProps {
   settings: SystemSettings;
   loggedInDoctorId: string | null;
   doctorSessionNotice?: string | null;
+  previousDeviceLoginWarning?: DoctorDeviceInfo | null;
+  onDismissPreviousDeviceWarning?: () => void;
   onClearDoctorSessionNotice?: () => void;
   onLoginDoctor: (doctorId: string, rememberMe?: boolean) => void;
   onLogoutDoctor: () => void;
@@ -98,6 +101,8 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
   settings,
   loggedInDoctorId,
   doctorSessionNotice,
+  previousDeviceLoginWarning,
+  onDismissPreviousDeviceWarning,
   onClearDoctorSessionNotice,
   onLoginDoctor,
   onLogoutDoctor,
@@ -776,6 +781,53 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
 
   return (
     <div className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6">
+      {previousDeviceLoginWarning && (
+        <div
+          role="alert"
+          data-testid="previous-device-login-warning"
+          className="flex flex-col gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950 shadow-sm sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="h-5 w-5 shrink-0 text-amber-700 mt-0.5" />
+            <div className="space-y-1">
+              <p className="font-bold text-sm text-amber-950">
+                تنبيه أمني: تم تسجيل الدخول السابق لحسابك من جهاز مختلف
+              </p>
+              <p className="text-amber-900">
+                الجهاز السابق:{' '}
+                <span className="font-semibold">{previousDeviceLoginWarning.deviceLabel}</span>
+                {' · '}الوقت:{' '}
+                <span className="font-mono-tabular font-semibold">
+                  {new Date(previousDeviceLoginWarning.loginAt).toLocaleString('ar-IQ')}
+                </span>
+              </p>
+              <p className="text-[11px] text-amber-800">
+                إذا لم تكن أنت من قام بالدخول من ذلك الجهاز، يُنصح بتغيير كلمة المرور فوراً لحماية حسابك.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+            <button
+              type="button"
+              onClick={handleOpenPwdModal}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-700 px-3 py-2 text-xs font-semibold text-white hover:bg-amber-800 transition-colors"
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+              <span>تغيير كلمة المرور الآن</span>
+            </button>
+            {onDismissPreviousDeviceWarning && (
+              <button
+                type="button"
+                onClick={onDismissPreviousDeviceWarning}
+                className="rounded-lg border border-amber-300 bg-white px-2.5 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+              >
+                إغلاق
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Doctor Identity Header (Locked Fields) */}
       <div className="rounded-xl border border-slate-200 bg-white p-5">
         <div className="flex flex-col gap-4 border-b border-slate-100 pb-4 sm:flex-row sm:items-center sm:justify-between">

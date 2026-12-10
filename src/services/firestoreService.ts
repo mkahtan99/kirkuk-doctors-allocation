@@ -19,7 +19,11 @@ import {
   AdminSession,
   AdminUser,
   AuditLogEntry,
+  DeviceProfileDoctorRef,
+  DeviceProfileRecord,
   Doctor,
+  DoctorDeviceInfo,
+  IntruderAlertMetadata,
   Specialty,
   SystemSettings,
   SystemState,
@@ -49,16 +53,13 @@ import {
   buildAutoCloseAuditSummary,
   sanitizeSubmissionDeadline,
 } from '../utils/submissionDeadline';
-import {
-  ApprovedSeatPlanResult,
-  planApprovedSeatUpdate,
-} from '../utils/approvedSeatPlan';
 
 const COL_DOCTORS = 'doctors';
 const COL_SPECIALTIES = 'specialties';
 const COL_SYSTEM = 'system';
 const DOC_SYSTEM_CONFIG = 'config';
 const COL_AUDIT_LOGS = 'auditLogs';
+const COL_DEVICE_PROFILES = 'deviceProfiles';
 
 type BatchOp =
   | { type: 'set'; ref: DocumentReference; data: Record<string, unknown> }
@@ -98,6 +99,8 @@ function serializeDoctor(docData: Doctor): Record<string, unknown> {
     isActive: docData.isActive !== false,
     deactivatedAt: docData.deactivatedAt ?? null,
     deactivatedReason: docData.deactivatedReason ?? '',
+    activeSessionId: docData.activeSessionId ?? null,
+    lastDeviceInfo: docData.lastDeviceInfo ?? null,
   };
 }
 
@@ -170,7 +173,7 @@ function serializeSystemConfig(
 }
 
 function serializeAuditLog(log: AuditLogEntry): Record<string, unknown> {
-  return {
+  const base: Record<string, unknown> = {
     id: log.id,
     timestamp: log.timestamp,
     actorRole: log.actorRole,
@@ -178,6 +181,10 @@ function serializeAuditLog(log: AuditLogEntry): Record<string, unknown> {
     actionType: log.actionType,
     summary: log.summary,
   };
+  if (log.metadata) {
+    base.metadata = log.metadata;
+  }
+  return base;
 }
 
 export interface SeedCloudResult {
@@ -404,6 +411,8 @@ export function subscribeToFirestoreState(
             isActive: raw.isActive !== false,
             deactivatedAt: raw.deactivatedAt ?? null,
             deactivatedReason: raw.deactivatedReason ?? '',
+            activeSessionId: raw.activeSessionId ?? null,
+            lastDeviceInfo: raw.lastDeviceInfo ?? null,
           };
         })
       );
@@ -1121,62 +1130,6 @@ export async function updateSpecialtyDetailsInCloud(
   }
 }
 
-export interface ApplyApprovedPlanCloudResult {
-  nextSpecialties: Specialty[];
-  updatedCount: number;
-  addedCount: number;
-  zeroedCount: number;
-  totalSeats: number;
-}
-
-/**
- * Reads all live specialties from Firestore, matches them against the approved 27-specialty
- * plan (142 seats) using strict Arabic normalization, updates matched seats via updateDoc,
- * adds missing ones via setDoc, and zeroes out all other legacy specialties via updateDoc
- * (never calling deleteDoc).
- */
-export async function applyApprovedSeatPlanInCloud(
-  log: AuditLogEntry
-): Promise<ApplyApprovedPlanCloudResult> {
-  try {
-    const snap = await getDocsFromServer(collection(db, COL_SPECIALTIES));
-    const existingSpecialties: Specialty[] = snap.docs.map((d) => {
-      const data = d.data() as Partial<Specialty>;
-      return {
-        id: data.id ?? d.id,
-        order: typeof data.order === 'number' ? data.order : 0,
-        name: typeof data.name === 'string' ? data.name : d.id,
-        seats: typeof data.seats === 'number' ? data.seats : 0,
-        tags: Array.isArray(data.tags) ? data.tags : [],
-      };
-    });
-
-    const plan: ApprovedSeatPlanResult = planApprovedSeatUpdate(existingSpecialties);
-
-    for (const item of plan.toUpdate) {
-      await updateDoc(doc(db, COL_SPECIALTIES, item.id), { seats: item.seats });
-    }
-    for (const newSpec of plan.toAdd) {
-      await setDoc(doc(db, COL_SPECIALTIES, newSpec.id), serializeSpecialty(newSpec));
-    }
-    for (const zeroItem of plan.toZero) {
-      await updateDoc(doc(db, COL_SPECIALTIES, zeroItem.id), { seats: 0 });
-    }
-    await setDoc(doc(db, COL_AUDIT_LOGS, log.id), serializeAuditLog(log));
-
-    return {
-      nextSpecialties: plan.nextSpecialties,
-      updatedCount: plan.toUpdate.length,
-      addedCount: plan.toAdd.length,
-      zeroedCount: plan.toZero.length,
-      totalSeats: plan.totalSeats,
-    };
-  } catch (error) {
-    logFirestoreError(error, OperationType.UPDATE, `${COL_SPECIALTIES}:approved_plan`);
-    throw error;
-  }
-}
-
 export interface StartTrialModeCloudResult {
   nextSettings: SystemSettings;
   backupUsed: Record<string, number>;
@@ -1767,5 +1720,179 @@ export async function executeDangerResetInCloud(
   } catch (error) {
     logFirestoreError(error, OperationType.UPDATE, `dangerReset:${mode}`);
     throw error;
+  }
+}
+
+export async function updateDoctorActiveSessionInCloud(
+  doctorId: string,
+  activeSessionId: string,
+  lastDeviceInfo: DoctorDeviceInfo
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, COL_DOCTORS, doctorId), {
+      activeSessionId,
+      lastDeviceInfo,
+    });
+  } catch (error) {
+    logFirestoreError(error, OperationType.UPDATE, `${COL_DOCTORS}/${doctorId}:session`);
+    throw error;
+  }
+}
+
+function mergeDeviceDoctorRefs(
+  existing: DeviceProfileDoctorRef[] | undefined,
+  doctor: Doctor,
+  deviceInfo: DoctorDeviceInfo
+): { doctorIds: string[]; doctors: DeviceProfileDoctorRef[] } {
+  const list = Array.isArray(existing) ? [...existing] : [];
+  const nextRef: DeviceProfileDoctorRef = {
+    doctorId: doctor.id,
+    doctorName: doctor.fullName,
+    lastUsedAt: deviceInfo.loginAt,
+    ipAddress: deviceInfo.ipAddress,
+  };
+  const idx = list.findIndex((item) => item.doctorId === doctor.id);
+  if (idx >= 0) {
+    list[idx] = nextRef;
+  } else {
+    list.push(nextRef);
+  }
+  const doctorIds = Array.from(new Set(list.map((d) => d.doctorId)));
+  return { doctorIds, doctors: list };
+}
+
+export async function recordDoctorDeviceAndDetectIntruderInCloud(
+  doctor: Doctor,
+  deviceInfo: DoctorDeviceInfo,
+  eventSource: 'login' | 'preferences_updated'
+): Promise<{ intruderAlerts: AuditLogEntry[] }> {
+  try {
+    const persistentRef = doc(db, COL_DEVICE_PROFILES, deviceInfo.persistentDeviceId);
+    const hardwareRef = doc(db, COL_DEVICE_PROFILES, deviceInfo.hardwareSignature);
+
+    const [persistentSnap, hardwareSnap] = await Promise.all([
+      getDocFromServer(persistentRef),
+      getDocFromServer(hardwareRef),
+    ]);
+
+    const persistentData = persistentSnap.exists()
+      ? (persistentSnap.data() as Partial<DeviceProfileRecord>)
+      : null;
+    const hardwareData = hardwareSnap.exists()
+      ? (hardwareSnap.data() as Partial<DeviceProfileRecord>)
+      : null;
+
+    const persistentOthers = (persistentData?.doctors ?? []).filter(
+      (d) => d.doctorId !== doctor.id
+    );
+    const hardwareOthers = (hardwareData?.doctors ?? []).filter(
+      (d) => d.doctorId !== doctor.id
+    );
+
+    const intruderAlerts: AuditLogEntry[] = [];
+    const nowIso = new Date().toISOString();
+
+    if (persistentOthers.length > 0) {
+      const suspected = persistentOthers[persistentOthers.length - 1];
+      const matchLabel = 'تطابق مؤكد عبر معرّف الجهاز';
+      const metadata: IntruderAlertMetadata = {
+        affectedDoctorId: doctor.id,
+        affectedDoctorName: doctor.fullName,
+        suspectedDoctorId: suspected.doctorId,
+        suspectedDoctorName: suspected.doctorName,
+        matchLevel: 'confirmed_device_id',
+        matchLabel,
+        deviceLabel: deviceInfo.deviceLabel,
+        ipAddress: deviceInfo.ipAddress,
+        persistentDeviceId: deviceInfo.persistentDeviceId,
+        hardwareSignature: deviceInfo.hardwareSignature,
+        detectedAt: nowIso,
+        eventSource,
+      };
+      const log: AuditLogEntry = {
+        id: `log_intruder_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        timestamp: nowIso,
+        actorRole: 'system',
+        actorName: 'نظام كشف الدخيل',
+        actionType: 'INTRUDER_ALERT',
+        summary: `تنبيه أمني (${matchLabel}): تم الدخول لحساب (${doctor.fullName}) من جهاز مرتبط مسبقاً بالطبيب (${suspected.doctorName}) — الجهاز: ${deviceInfo.deviceLabel}${deviceInfo.ipAddress ? ` · IP: ${deviceInfo.ipAddress}` : ''}.`,
+        metadata,
+      };
+      await setDoc(doc(db, COL_AUDIT_LOGS, log.id), serializeAuditLog(log));
+      intruderAlerts.push(log);
+    } else if (hardwareOthers.length > 0) {
+      const suspected = hardwareOthers[hardwareOthers.length - 1];
+      const matchLabel = 'تطابق محتمل عبر البصمة العتادية والـ IP';
+      const metadata: IntruderAlertMetadata = {
+        affectedDoctorId: doctor.id,
+        affectedDoctorName: doctor.fullName,
+        suspectedDoctorId: suspected.doctorId,
+        suspectedDoctorName: suspected.doctorName,
+        matchLevel: 'probable_hardware_ip',
+        matchLabel,
+        deviceLabel: deviceInfo.deviceLabel,
+        ipAddress: deviceInfo.ipAddress,
+        persistentDeviceId: deviceInfo.persistentDeviceId,
+        hardwareSignature: deviceInfo.hardwareSignature,
+        detectedAt: nowIso,
+        eventSource,
+      };
+      const log: AuditLogEntry = {
+        id: `log_intruder_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        timestamp: nowIso,
+        actorRole: 'system',
+        actorName: 'نظام كشف الدخيل',
+        actionType: 'INTRUDER_ALERT',
+        summary: `تنبيه أمني (${matchLabel}): تم الدخول لحساب (${doctor.fullName}) من متصفح/جهاز يطابق البصمة العتادية للطبيب (${suspected.doctorName}) — الجهاز: ${deviceInfo.deviceLabel}${deviceInfo.ipAddress ? ` · IP: ${deviceInfo.ipAddress}` : ''}.`,
+        metadata,
+      };
+      await setDoc(doc(db, COL_AUDIT_LOGS, log.id), serializeAuditLog(log));
+      intruderAlerts.push(log);
+    }
+
+    const mergedPersistent = mergeDeviceDoctorRefs(
+      persistentData?.doctors,
+      doctor,
+      deviceInfo
+    );
+    const mergedHardware = mergeDeviceDoctorRefs(
+      hardwareData?.doctors,
+      doctor,
+      deviceInfo
+    );
+
+    const persistentRecord: DeviceProfileRecord = {
+      id: deviceInfo.persistentDeviceId,
+      kind: 'persistent',
+      persistentDeviceId: deviceInfo.persistentDeviceId,
+      hardwareSignature: deviceInfo.hardwareSignature,
+      deviceLabel: deviceInfo.deviceLabel,
+      lastIpAddress: deviceInfo.ipAddress,
+      lastUsedAt: nowIso,
+      doctorIds: mergedPersistent.doctorIds,
+      doctors: mergedPersistent.doctors,
+    };
+
+    const hardwareRecord: DeviceProfileRecord = {
+      id: deviceInfo.hardwareSignature,
+      kind: 'hardware',
+      persistentDeviceId: deviceInfo.persistentDeviceId,
+      hardwareSignature: deviceInfo.hardwareSignature,
+      deviceLabel: deviceInfo.deviceLabel,
+      lastIpAddress: deviceInfo.ipAddress,
+      lastUsedAt: nowIso,
+      doctorIds: mergedHardware.doctorIds,
+      doctors: mergedHardware.doctors,
+    };
+
+    await Promise.all([
+      setDoc(persistentRef, persistentRecord, { merge: true }),
+      setDoc(hardwareRef, hardwareRecord, { merge: true }),
+    ]);
+
+    return { intruderAlerts };
+  } catch (error) {
+    logFirestoreError(error, OperationType.WRITE, `${COL_DEVICE_PROFILES}:${doctor.id}`);
+    return { intruderAlerts: [] };
   }
 }

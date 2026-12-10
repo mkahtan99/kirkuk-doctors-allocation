@@ -6,6 +6,10 @@ import {
   DOCTOR_SESSION_KEY,
 } from './doctorDraft';
 
+export const DOCTOR_ACTIVE_SESSION_TOKEN_KEY = 'kirkuk_doctor_active_session_token_v1';
+export const SINGLE_SESSION_KICKOUT_NOTICE =
+  'تم تسجيل الدخول إلى حسابك من جهاز آخر، تم إنهاء هذه الجلسة لحماية حسابك';
+
 export const PERSISTENT_SESSION_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
 export const DOCTOR_REMEMBER_KEY = 'kirkuk_remember_doctor_session_v1';
 export const ADMIN_REMEMBER_KEY = 'kirkuk_remember_admin_session_v1';
@@ -25,6 +29,7 @@ export interface StoredDoctorSession {
   fingerprint: string;
   createdAt: number;
   expiresAt: number;
+  activeSessionId?: string;
 }
 
 export interface StoredAdminSession {
@@ -99,6 +104,8 @@ function readLocalRememberedDoctor(): StoredDoctorSession | null {
       fingerprint: parsed.fingerprint,
       createdAt: typeof parsed.createdAt === 'number' ? parsed.createdAt : 0,
       expiresAt: parsed.expiresAt,
+      activeSessionId:
+        typeof parsed.activeSessionId === 'string' ? parsed.activeSessionId : undefined,
     };
   } catch {
     return null;
@@ -109,22 +116,44 @@ export function hasRememberedDoctorSession(): boolean {
   return readLocalRememberedDoctor() !== null;
 }
 
+export function getStoredDoctorActiveSessionId(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const fromSession = window.sessionStorage?.getItem(DOCTOR_ACTIVE_SESSION_TOKEN_KEY);
+    if (fromSession && fromSession.trim().length > 0) {
+      return fromSession.trim();
+    }
+    const remembered = readLocalRememberedDoctor();
+    if (remembered?.activeSessionId) {
+      return remembered.activeSessionId;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function savePersistentDoctorSession(
   doctor: Pick<Doctor, 'id' | 'password' | 'isActive'>,
   rememberMe: boolean,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  activeSessionId?: string
 ): void {
   if (typeof window === 'undefined') return;
   const cleanId = doctor.id.trim();
   if (!cleanId) return;
   try {
     window.sessionStorage?.setItem(DOCTOR_SESSION_KEY, cleanId);
+    if (activeSessionId) {
+      window.sessionStorage?.setItem(DOCTOR_ACTIVE_SESSION_TOKEN_KEY, activeSessionId);
+    }
     if (rememberMe) {
       const payload: StoredDoctorSession = {
         doctorId: cleanId,
         fingerprint: computeDoctorSessionFingerprint(doctor),
         createdAt: nowMs,
         expiresAt: nowMs + PERSISTENT_SESSION_TTL_MS,
+        activeSessionId: activeSessionId ?? getStoredDoctorActiveSessionId() ?? undefined,
       };
       window.localStorage?.setItem(DOCTOR_REMEMBER_KEY, JSON.stringify(payload));
       window.localStorage?.removeItem(DOCTOR_SESSION_KEY);
@@ -168,6 +197,7 @@ export function clearPersistentDoctorSession(): void {
   clearActiveDoctorSession();
   if (typeof window === 'undefined') return;
   try {
+    window.sessionStorage?.removeItem(DOCTOR_ACTIVE_SESSION_TOKEN_KEY);
     window.localStorage?.removeItem(DOCTOR_REMEMBER_KEY);
   } catch {
     // Ignore storage errors gracefully
@@ -177,7 +207,8 @@ export function clearPersistentDoctorSession(): void {
 export function verifyPersistentDoctorSession(
   loggedInDoctorId: string | null,
   doctors: readonly Doctor[],
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  currentClientSessionId?: string | null
 ): { valid: boolean; notice?: string } {
   if (!loggedInDoctorId) return { valid: true };
 
@@ -202,6 +233,13 @@ export function verifyPersistentDoctorSession(
     if (remembered.fingerprint !== expectedFp) {
       return { valid: false, notice: DOCTOR_PASSWORD_CHANGED_NOTICE };
     }
+  }
+  if (
+    currentClientSessionId &&
+    doctor.activeSessionId &&
+    doctor.activeSessionId !== currentClientSessionId
+  ) {
+    return { valid: false, notice: SINGLE_SESSION_KICKOUT_NOTICE };
   }
   return { valid: true };
 }

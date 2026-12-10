@@ -18,6 +18,15 @@ export interface Specialty {
 
 export type DoctorGender = 'ذكر' | 'أنثى';
 
+export interface DoctorDeviceInfo {
+  persistentDeviceId: string;
+  hardwareSignature: string;
+  deviceLabel: string;
+  browserSummary: string;
+  ipAddress: string | null;
+  loginAt: string;
+}
+
 export interface Doctor {
   id: string;
   seq: number;
@@ -33,6 +42,8 @@ export interface Doctor {
   isActive?: boolean; // defaults to true when omitted for backward compatibility
   deactivatedAt?: string | null;
   deactivatedReason?: string;
+  activeSessionId?: string | null;
+  lastDeviceInfo?: DoctorDeviceInfo | null;
 }
 
 export interface TieConflict {
@@ -70,6 +81,21 @@ export interface AllocationResult {
 
 export type AuditActorRole = 'admin' | 'doctor' | 'system';
 
+export interface IntruderAlertMetadata {
+  affectedDoctorId: string;
+  affectedDoctorName: string;
+  suspectedDoctorId: string;
+  suspectedDoctorName: string;
+  matchLevel: 'confirmed_device_id' | 'probable_hardware_ip';
+  matchLabel: string;
+  deviceLabel: string;
+  ipAddress: string | null;
+  persistentDeviceId: string;
+  hardwareSignature: string;
+  detectedAt: string;
+  eventSource: 'login' | 'preferences_updated';
+}
+
 export interface AuditLogEntry {
   id: string;
   timestamp: string;
@@ -98,6 +124,7 @@ export interface AuditLogEntry {
     | 'MIN_PREFERENCES_UPDATED'
     | 'SUBMISSION_DEADLINE_UPDATED'
     | 'SUBMISSION_AUTO_CLOSED'
+    | 'INTRUDER_ALERT'
     | 'DATA_IMPORTED'
     | 'DATA_EXPORTED'
     | 'SYSTEM_RESET'
@@ -105,6 +132,26 @@ export interface AuditLogEntry {
     | 'SETTINGS_RESET'
     | 'FULL_CYCLE_RESET';
   summary: string;
+  metadata?: IntruderAlertMetadata;
+}
+
+export interface DeviceProfileDoctorRef {
+  doctorId: string;
+  doctorName: string;
+  lastUsedAt: string;
+  ipAddress: string | null;
+}
+
+export interface DeviceProfileRecord {
+  id: string;
+  kind: 'persistent' | 'hardware';
+  persistentDeviceId?: string;
+  hardwareSignature: string;
+  deviceLabel: string;
+  lastIpAddress: string | null;
+  lastUsedAt: string;
+  doctorIds: string[];
+  doctors: DeviceProfileDoctorRef[];
 }
 
 export type AdminPermission =
