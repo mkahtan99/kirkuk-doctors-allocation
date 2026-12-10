@@ -17,16 +17,22 @@ export type SpecialtyValidationResult =
     };
 
 /**
- * Normalizes a specialty name for strict duplicate comparison
- * (trims, collapses spaces, normalizes Arabic Alef/Teh/Alef-Maksura variants).
+ * Normalizes a specialty name for strict duplicate comparison:
+ * trims, collapses spaces, removes Arabic diacritics/tatweel,
+ * normalizes Alef/Teh-Marbuta/Alef-Maksura, strips leading "الـ",
+ * and strips parenthetical punctuation.
  */
 export function normalizeSpecialtyName(name: string): string {
   return name
     .trim()
-    .replace(/\s+/g, ' ')
-    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
     .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
     .replace(/ى/g, 'ي')
+    .replace(/[()\[\].,،\-_/\\]+/g, ' ')
+    .replace(/(^|\s)ال(?=\S)/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
     .toLowerCase();
 }
 

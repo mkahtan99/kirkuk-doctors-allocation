@@ -49,6 +49,10 @@ import {
   buildAutoCloseAuditSummary,
   sanitizeSubmissionDeadline,
 } from '../utils/submissionDeadline';
+import {
+  ApprovedSeatPlanResult,
+  planApprovedSeatUpdate,
+} from '../utils/approvedSeatPlan';
 
 const COL_DOCTORS = 'doctors';
 const COL_SPECIALTIES = 'specialties';
@@ -1113,6 +1117,62 @@ export async function updateSpecialtyDetailsInCloud(
       OperationType.UPDATE,
       `${COL_SPECIALTIES}/${specialtyId}`
     );
+    throw error;
+  }
+}
+
+export interface ApplyApprovedPlanCloudResult {
+  nextSpecialties: Specialty[];
+  updatedCount: number;
+  addedCount: number;
+  zeroedCount: number;
+  totalSeats: number;
+}
+
+/**
+ * Reads all live specialties from Firestore, matches them against the approved 27-specialty
+ * plan (142 seats) using strict Arabic normalization, updates matched seats via updateDoc,
+ * adds missing ones via setDoc, and zeroes out all other legacy specialties via updateDoc
+ * (never calling deleteDoc).
+ */
+export async function applyApprovedSeatPlanInCloud(
+  log: AuditLogEntry
+): Promise<ApplyApprovedPlanCloudResult> {
+  try {
+    const snap = await getDocsFromServer(collection(db, COL_SPECIALTIES));
+    const existingSpecialties: Specialty[] = snap.docs.map((d) => {
+      const data = d.data() as Partial<Specialty>;
+      return {
+        id: data.id ?? d.id,
+        order: typeof data.order === 'number' ? data.order : 0,
+        name: typeof data.name === 'string' ? data.name : d.id,
+        seats: typeof data.seats === 'number' ? data.seats : 0,
+        tags: Array.isArray(data.tags) ? data.tags : [],
+      };
+    });
+
+    const plan: ApprovedSeatPlanResult = planApprovedSeatUpdate(existingSpecialties);
+
+    for (const item of plan.toUpdate) {
+      await updateDoc(doc(db, COL_SPECIALTIES, item.id), { seats: item.seats });
+    }
+    for (const newSpec of plan.toAdd) {
+      await setDoc(doc(db, COL_SPECIALTIES, newSpec.id), serializeSpecialty(newSpec));
+    }
+    for (const zeroItem of plan.toZero) {
+      await updateDoc(doc(db, COL_SPECIALTIES, zeroItem.id), { seats: 0 });
+    }
+    await setDoc(doc(db, COL_AUDIT_LOGS, log.id), serializeAuditLog(log));
+
+    return {
+      nextSpecialties: plan.nextSpecialties,
+      updatedCount: plan.toUpdate.length,
+      addedCount: plan.toAdd.length,
+      zeroedCount: plan.toZero.length,
+      totalSeats: plan.totalSeats,
+    };
+  } catch (error) {
+    logFirestoreError(error, OperationType.UPDATE, `${COL_SPECIALTIES}:approved_plan`);
     throw error;
   }
 }

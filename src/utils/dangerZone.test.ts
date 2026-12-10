@@ -126,7 +126,7 @@ test('applyDangerResetToState handles full_cycle_reset cleanly while keeping 143
   const next = applyDangerResetToState(state, 'full_cycle_reset', log);
 
   assert.equal(next.doctors.length, 143);
-  assert.equal(next.specialties.length, 32);
+  assert.equal(next.specialties.length, state.specialties.length);
   assert.equal(next.doctors.every((d) => d.preferences.length === 0), true);
   assert.equal(next.doctors[0].fullName, state.doctors[0].fullName);
   assert.equal(next.doctors[0].gpa, state.doctors[0].gpa);

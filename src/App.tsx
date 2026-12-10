@@ -12,6 +12,7 @@ import { runGlobalAllocation } from './engine/allocator';
 import { testFirestoreConnection } from './firebase';
 import {
   addSpecialtyInCloud,
+  applyApprovedSeatPlanInCloud,
   approveTrialSeatsModeInCloud,
   autoCloseSubmissionOnDeadlineInCloud,
   batchUpdateDoctorsInCloud,
@@ -997,6 +998,55 @@ export default function App() {
     }
   };
 
+  const handleApplyApprovedSeatPlan = async (): Promise<{
+    ok: boolean;
+    error?: string;
+    updatedCount?: number;
+    addedCount?: number;
+    zeroedCount?: number;
+    totalSeats?: number;
+  }> => {
+    if (!isMainAdminSession(adminSessionRef.current)) {
+      return {
+        ok: false,
+        error: 'تطبيق خطة المقاعد المعتمدة متاح للمدير الرئيسي فقط.',
+      };
+    }
+    const actorName = formatAdminActorName(adminSessionRef.current);
+    const log = makeLog(
+      'admin',
+      actorName,
+      'SEATS_UPDATED',
+      'تطبيق خطة المقاعد المعتمدة الرسمية (27 اختصاصاً بإجمالي 142 مقعداً) وتصفير الاختصاصات السابقة خارج الخطة.'
+    );
+    try {
+      const res = await applyApprovedSeatPlanInCloud(log);
+      setState((curr) => ({
+        ...curr,
+        specialties: res.nextSpecialties,
+        auditLogs: [log, ...curr.auditLogs],
+      }));
+      setCloudStatus('connected');
+      setCloudStatusDetail('متصل لحظياً بقاعدة بيانات Cloud Firestore');
+      return {
+        ok: true,
+        updatedCount: res.updatedCount,
+        addedCount: res.addedCount,
+        zeroedCount: res.zeroedCount,
+        totalSeats: res.totalSeats,
+      };
+    } catch (err) {
+      setCloudStatus('disconnected');
+      setCloudStatusDetail(
+        err instanceof Error ? err.message : 'تعذر تطبيق خطة المقاعد في Firestore'
+      );
+      return {
+        ok: false,
+        error: 'تعذر تطبيق خطة المقاعد المعتمدة في قاعدة البيانات السحابية. تحقق من الاتصال وحاول مجدداً.',
+      };
+    }
+  };
+
   const handleToggleSpecialtyTag = (specId: string, tag: SpecialtyTag) => {
     if (!hasAdminPermission(adminSessionRef.current, 'manage_seats')) return;
     const prev = stateRef.current;
@@ -1913,6 +1963,7 @@ export default function App() {
             onToggleSpecialtyTag={handleToggleSpecialtyTag}
             onAddSpecialty={handleAddSpecialty}
             onUpdateSpecialtyDetails={handleUpdateSpecialtyDetails}
+            onApplyApprovedSeatPlan={handleApplyApprovedSeatPlan}
             onStartTrialMode={handleStartTrialMode}
             onRevertTrialMode={handleRevertTrialMode}
             onApproveTrialMode={handleApproveTrialMode}

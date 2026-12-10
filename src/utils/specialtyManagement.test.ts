@@ -12,9 +12,11 @@ const SAMPLE_SPECS: Specialty[] = [
   { id: 'spec_2', order: 2, name: 'طب الأطفال', seats: 8, tags: ['MAJOR'] },
 ];
 
-test('normalizeSpecialtyName collapses spaces and normalizes Arabic Alef variants', () => {
-  assert.equal(normalizeSpecialtyName('  طب   الأطفال '), 'طب الاطفال');
-  assert.equal(normalizeSpecialtyName('طب الاطفال'), 'طب الاطفال');
+test('normalizeSpecialtyName strips leading الـ, collapses spaces, and normalizes Arabic letters', () => {
+  assert.equal(normalizeSpecialtyName('  طب   الأطفال '), 'طب اطفال');
+  assert.equal(normalizeSpecialtyName('طب الاطفال'), 'طب اطفال');
+  assert.equal(normalizeSpecialtyName('الباطنية'), normalizeSpecialtyName('باطنيه'));
+  assert.equal(normalizeSpecialtyName('العيون'), normalizeSpecialtyName('عيون'));
 });
 
 test('validateSpecialtyInput rejects empty, duplicate, and negative/non-integer seats', () => {

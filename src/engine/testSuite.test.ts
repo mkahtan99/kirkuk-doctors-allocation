@@ -14,7 +14,7 @@ const FULL_HOOKS = {
 test('runs isolated 5-test suite on canonical 143-doctor seed without mutating state', () => {
   const state = createInitialSystemState();
   assert.equal(state.doctors.length, 143);
-  assert.equal(state.specialties.length, 32);
+  assert.equal(state.specialties.length, 34);
 
   const initialSnapshot = JSON.stringify(state);
   const report = runSystemTestSuite(state, FULL_HOOKS);
