@@ -8,7 +8,9 @@ import {
   onSnapshot,
   orderBy,
   query,
+  setDoc,
   Unsubscribe,
+  updateDoc,
   writeBatch,
 } from 'firebase/firestore';
 import { db, logFirestoreError, OperationType } from '../firebase';
@@ -1061,23 +1063,55 @@ export async function updateSpecialtyInCloud(
   log: AuditLogEntry
 ): Promise<void> {
   try {
-    await commitBatchInChunks([
-      {
-        type: 'set',
-        ref: doc(db, COL_SPECIALTIES, specialty.id),
-        data: serializeSpecialty(specialty),
-      },
-      {
-        type: 'set',
-        ref: doc(db, COL_AUDIT_LOGS, log.id),
-        data: serializeAuditLog(log),
-      },
-    ]);
+    await updateDoc(doc(db, COL_SPECIALTIES, specialty.id), {
+      name: specialty.name,
+      seats: specialty.seats,
+      tags: [...specialty.tags],
+    });
+    await setDoc(doc(db, COL_AUDIT_LOGS, log.id), serializeAuditLog(log));
   } catch (error) {
     logFirestoreError(
       error,
       OperationType.UPDATE,
       `${COL_SPECIALTIES}/${specialty.id}`
+    );
+    throw error;
+  }
+}
+
+export async function addSpecialtyInCloud(
+  specialty: Specialty,
+  log: AuditLogEntry
+): Promise<void> {
+  try {
+    await setDoc(doc(db, COL_SPECIALTIES, specialty.id), serializeSpecialty(specialty));
+    await setDoc(doc(db, COL_AUDIT_LOGS, log.id), serializeAuditLog(log));
+  } catch (error) {
+    logFirestoreError(
+      error,
+      OperationType.CREATE,
+      `${COL_SPECIALTIES}/${specialty.id}`
+    );
+    throw error;
+  }
+}
+
+export async function updateSpecialtyDetailsInCloud(
+  specialtyId: string,
+  updates: { name: string; seats: number },
+  log: AuditLogEntry
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, COL_SPECIALTIES, specialtyId), {
+      name: updates.name,
+      seats: updates.seats,
+    });
+    await setDoc(doc(db, COL_AUDIT_LOGS, log.id), serializeAuditLog(log));
+  } catch (error) {
+    logFirestoreError(
+      error,
+      OperationType.UPDATE,
+      `${COL_SPECIALTIES}/${specialtyId}`
     );
     throw error;
   }

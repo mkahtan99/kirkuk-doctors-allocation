@@ -29,7 +29,6 @@ import {
 import {
   canSubmitDoctorPreferences,
   formatArabicSpecialtiesLabel,
-  MAX_DOCTOR_PREFERENCES,
   resolveMinPreferences,
 } from '../utils/allocationViews';
 import { buildDynamicRankMap, sortDoctorsByGpaDesc } from '../utils/doctorRanking';
@@ -69,7 +68,7 @@ interface DoctorPortalViewProps {
   loggedInDoctorId: string | null;
   doctorSessionNotice?: string | null;
   onClearDoctorSessionNotice?: () => void;
-  onLoginDoctor: (doctorId: string) => void;
+  onLoginDoctor: (doctorId: string, rememberMe?: boolean) => void;
   onLogoutDoctor: () => void;
   onSavePreferences: (
     doctorId: string,
@@ -111,13 +110,15 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
   const [highlightedIndex, setHighlightedIndex] = useState<number>(-1);
   const [passwordInput, setPasswordInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [rememberMe, setRememberMe] = useState(true);
   const [loginError, setLoginError] = useState<string | null>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   const activeDoctors = useMemo(() => getActiveDoctors(doctors), [doctors]);
+  const maxAllowedPreferences = Math.max(1, specialties.length);
   const minRequiredPreferences = useMemo(
-    () => resolveMinPreferences(settings.minPreferences),
-    [settings.minPreferences]
+    () => resolveMinPreferences(settings.minPreferences, maxAllowedPreferences),
+    [settings.minPreferences, maxAllowedPreferences]
   );
 
   const currentDoctor = useMemo(
@@ -315,7 +316,7 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
       setLoginError('كلمة المرور غير صحيحة.');
       return;
     }
-    onLoginDoctor(selectedDoctor.id);
+    onLoginDoctor(selectedDoctor.id, rememberMe);
     setSelectedDoctorId('');
     setDoctorQuery('');
     setPasswordInput('');
@@ -345,7 +346,7 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
   const handleAddPref = (specId: string) => {
     if (!canEdit) return;
     setDraftPreferences((prev) =>
-      prev.includes(specId) || prev.length >= MAX_DOCTOR_PREFERENCES
+      prev.includes(specId) || prev.length >= maxAllowedPreferences
         ? prev
         : [...prev, specId]
     );
@@ -395,7 +396,7 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
     if (
       !currentDoctor ||
       !canEdit ||
-      !canSubmitDoctorPreferences(draftPreferences, minRequiredPreferences) ||
+      !canSubmitDoctorPreferences(draftPreferences, minRequiredPreferences, maxAllowedPreferences) ||
       isSaving
     ) {
       return;
@@ -730,6 +731,18 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
                 </button>
               </div>
             </div>
+
+            <label className="flex items-center gap-2.5 cursor-pointer select-none rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs text-slate-700 hover:bg-slate-100/70 transition-colors">
+              <input
+                type="checkbox"
+                data-testid="doctor-remember-me-checkbox"
+                checked={rememberMe}
+                onChange={(e) => setRememberMe(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 text-teal-700 focus:ring-teal-700"
+              />
+              <span className="font-medium">البقاء مسجلاً للدخول على هذا الجهاز</span>
+              <span className="mr-auto text-[11px] text-slate-400">(14 يوماً)</span>
+            </label>
 
             {loginError && (
               <div
@@ -1091,17 +1104,25 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
               <span
                 data-testid="preferences-min-counter"
                 className={`font-semibold ${
-                  canSubmitDoctorPreferences(draftPreferences, minRequiredPreferences)
+                  canSubmitDoctorPreferences(
+                    draftPreferences,
+                    minRequiredPreferences,
+                    maxAllowedPreferences
+                  )
                     ? 'text-emerald-800'
                     : 'text-slate-700'
                 }`}
               >
-                {canSubmitDoctorPreferences(draftPreferences, minRequiredPreferences)
-                  ? `تم اختيار ${draftPreferences.length} اختصاصاً (الحد الأدنى: ${minRequiredPreferences}، الحد الأقصى: ${MAX_DOCTOR_PREFERENCES})`
+                {canSubmitDoctorPreferences(
+                  draftPreferences,
+                  minRequiredPreferences,
+                  maxAllowedPreferences
+                )
+                  ? `تم اختيار ${draftPreferences.length} اختصاصاً (الحد الأدنى: ${minRequiredPreferences}، الحد الأقصى: ${maxAllowedPreferences})`
                   : `تم اختيار ${draftPreferences.length} من أصل ${formatArabicSpecialtiesLabel(minRequiredPreferences)} مطلوبة كحد أدنى`}
               </span>
               <span className="font-mono-tabular text-slate-500">
-                {draftPreferences.length} / {MAX_DOCTOR_PREFERENCES}
+                {draftPreferences.length} / {maxAllowedPreferences}
               </span>
             </div>
 
@@ -1133,7 +1154,7 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
                 type="button"
                 disabled={
                   !canEdit ||
-                  !canSubmitDoctorPreferences(draftPreferences, minRequiredPreferences) ||
+                  !canSubmitDoctorPreferences(draftPreferences, minRequiredPreferences, maxAllowedPreferences) ||
                   isSaving
                 }
                 onClick={handleSave}

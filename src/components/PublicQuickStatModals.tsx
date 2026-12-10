@@ -277,12 +277,14 @@ interface SubmissionStatusModalProps {
   isOpen: boolean;
   settings: SystemSettings;
   onClose: () => void;
+  maxPreferences?: number;
   onGoToDoctorPortal: () => void;
 }
 
 export const SubmissionStatusModal: React.FC<SubmissionStatusModalProps> = ({
   isOpen,
   settings,
+  maxPreferences = MAX_DOCTOR_PREFERENCES,
   onClose,
   onGoToDoctorPortal,
 }) => {
@@ -305,7 +307,8 @@ export const SubmissionStatusModal: React.FC<SubmissionStatusModalProps> = ({
   if (!isOpen) return null;
 
   const isOpenNow = isSubmissionEffectivelyOpen(settings, nowMs);
-  const minPrefs = resolveMinPreferences(settings.minPreferences);
+  const effectiveMaxPrefs = Math.max(1, maxPreferences);
+  const minPrefs = resolveMinPreferences(settings.minPreferences, effectiveMaxPrefs);
   const cleanDeadline = sanitizeSubmissionDeadline(settings.submissionDeadline);
   const countdown = computeCountdownParts(cleanDeadline, nowMs);
 
@@ -400,7 +403,7 @@ export const SubmissionStatusModal: React.FC<SubmissionStatusModalProps> = ({
                 >
                   {formatArabicSpecialtiesLabel(minPrefs)}{' '}
                   <span className="font-mono-tabular text-xs font-normal text-slate-500">
-                    (الحد الأقصى: {MAX_DOCTOR_PREFERENCES})
+                    (الحد الأقصى: {effectiveMaxPrefs})
                   </span>
                 </p>
               </div>

@@ -1058,6 +1058,7 @@ export const PublicResultsView: React.FC<PublicResultsViewProps> = ({
       <SubmissionStatusModal
         isOpen={isStatusModalOpen}
         settings={settings}
+        maxPreferences={specialties.length}
         onClose={() => setIsStatusModalOpen(false)}
         onGoToDoctorPortal={() => {
           setIsStatusModalOpen(false);

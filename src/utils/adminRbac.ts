@@ -58,7 +58,7 @@ export const ADMIN_PERMISSION_META: AdminPermissionMeta[] = [
   {
     id: 'edit_min_preferences',
     label: 'تعديل الحد الأدنى لعدد الاختيارات',
-    description: 'تعديل الحد الأدنى لعدد الاختصاصات المطلوبة من الأطباء عند التقديم (1 إلى 32).',
+    description: 'تعديل الحد الأدنى لعدد الاختصاصات المطلوبة من الأطباء عند التقديم (1 إلى عدد الاختصاصات المتاحة).',
   },
   {
     id: 'view_doctor_preferences',

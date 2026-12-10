@@ -6,31 +6,37 @@ export const MIN_ALLOWED_PREFERENCES = 1;
 export const MIN_DOCTOR_PREFERENCES = 10;
 export const MAX_DOCTOR_PREFERENCES = 32;
 
-export function resolveMinPreferences(raw: unknown): number {
+export function resolveMinPreferences(
+  raw: unknown,
+  maxAllowed: number = MAX_DOCTOR_PREFERENCES
+): number {
+  const effectiveMax = Math.max(MIN_ALLOWED_PREFERENCES, Math.floor(maxAllowed));
   const num = Number(raw);
-  if (!Number.isFinite(num)) return MIN_DOCTOR_PREFERENCES;
+  if (!Number.isFinite(num)) return Math.min(MIN_DOCTOR_PREFERENCES, effectiveMax);
   const rounded = Math.floor(num);
-  if (rounded < MIN_ALLOWED_PREFERENCES || rounded > MAX_DOCTOR_PREFERENCES) {
-    return MIN_DOCTOR_PREFERENCES;
+  if (rounded < MIN_ALLOWED_PREFERENCES || rounded > effectiveMax) {
+    return Math.min(MIN_DOCTOR_PREFERENCES, effectiveMax);
   }
   return rounded;
 }
 
 export function validateMinPreferencesInput(
-  raw: unknown
+  raw: unknown,
+  maxAllowed: number = MAX_DOCTOR_PREFERENCES
 ): { valid: true; value: number } | { valid: false; error: string } {
+  const effectiveMax = Math.max(MIN_ALLOWED_PREFERENCES, Math.floor(maxAllowed));
   const str = typeof raw === 'string' ? raw.trim() : String(raw ?? '').trim();
   if (!str) {
     return {
       valid: false,
-      error: `يرجى إدخال رقم صحيح بين ${MIN_ALLOWED_PREFERENCES} و ${MAX_DOCTOR_PREFERENCES}.`,
+      error: `يرجى إدخال رقم صحيح بين ${MIN_ALLOWED_PREFERENCES} و ${effectiveMax}.`,
     };
   }
   const num = Number(str);
-  if (!Number.isInteger(num) || num < MIN_ALLOWED_PREFERENCES || num > MAX_DOCTOR_PREFERENCES) {
+  if (!Number.isInteger(num) || num < MIN_ALLOWED_PREFERENCES || num > effectiveMax) {
     return {
       valid: false,
-      error: `يجب أن يكون الحد الأدنى للاختيارات رقماً صحيحاً بين ${MIN_ALLOWED_PREFERENCES} و ${MAX_DOCTOR_PREFERENCES}.`,
+      error: `يجب أن يكون الحد الأدنى للاختيارات رقماً صحيحاً بين ${MIN_ALLOWED_PREFERENCES} و ${effectiveMax}.`,
     };
   }
   return { valid: true, value: num };
@@ -52,12 +58,14 @@ export function buildMinPreferencesAuditSummary(
 
 export function canSubmitDoctorPreferences(
   preferences: string[],
-  minRequired: number = MIN_DOCTOR_PREFERENCES
+  minRequired: number = MIN_DOCTOR_PREFERENCES,
+  maxAllowed: number = MAX_DOCTOR_PREFERENCES
 ): boolean {
-  const effectiveMin = resolveMinPreferences(minRequired);
+  const effectiveMax = Math.max(MIN_ALLOWED_PREFERENCES, Math.floor(maxAllowed));
+  const effectiveMin = resolveMinPreferences(minRequired, effectiveMax);
   return (
     preferences.length >= effectiveMin &&
-    preferences.length <= MAX_DOCTOR_PREFERENCES
+    preferences.length <= effectiveMax
   );
 }
 

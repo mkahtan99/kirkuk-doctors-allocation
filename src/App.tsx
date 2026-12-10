@@ -11,6 +11,7 @@ import { createInitialSystemState } from './data/seedData';
 import { runGlobalAllocation } from './engine/allocator';
 import { testFirestoreConnection } from './firebase';
 import {
+  addSpecialtyInCloud,
   approveTrialSeatsModeInCloud,
   autoCloseSubmissionOnDeadlineInCloud,
   batchUpdateDoctorsInCloud,
@@ -32,6 +33,7 @@ import {
   SyncMissingDoctorsResult,
   syncMissingSeedDoctorsToFirestore,
   updateMinPreferencesInCloud,
+  updateSpecialtyDetailsInCloud,
   updateSpecialtyInCloud,
   updateSubmissionDeadlineInCloud,
   updateSystemConfigInCloud,
@@ -53,7 +55,6 @@ import {
   formatAdminActorName,
   hasAdminPermission,
   isMainAdminSession,
-  syncAdminSessionWithUsers,
   validateAdminUserDraft,
 } from './utils/adminRbac';
 import { generateUniquePassword } from './utils/importExport';
@@ -65,10 +66,19 @@ import {
 } from './utils/dangerZone';
 import { localPersistenceAdapter } from './utils/storage';
 import {
-  clearActiveDoctorSession,
-  loadActiveDoctorSession,
-  saveActiveDoctorSession,
-} from './utils/doctorDraft';
+  clearPersistentAdminSession,
+  clearPersistentDoctorSession,
+  computeMainAdminSessionFingerprint,
+  computeSubAdminSessionFingerprint,
+  hasRememberedAdminSession,
+  hasRememberedDoctorSession,
+  loadInitialAdminSession,
+  loadInitialDoctorSession,
+  savePersistentAdminSession,
+  savePersistentDoctorSession,
+  verifyPersistentAdminSession,
+  verifyPersistentDoctorSession,
+} from './utils/persistentSession';
 import {
   buildDoctorPasswordAuditSummary,
   validateDoctorPasswordChange,
@@ -96,6 +106,10 @@ import {
   sanitizeSubmissionDeadline,
   shouldTriggerAutoClose,
 } from './utils/submissionDeadline';
+import {
+  buildNewSpecialtyRecord,
+  validateSpecialtyInput,
+} from './utils/specialtyManagement';
 import { OfficialReportSortMode } from './utils/officialPrintReport';
 
 function makeLog(
@@ -137,16 +151,23 @@ export default function App() {
     }
     return 'public';
   });
-  const [loggedInDoctorId, setLoggedInDoctorId] = useState<string | null>(() =>
-    loadActiveDoctorSession()
+  const initialDoctorBoot = useMemo(() => loadInitialDoctorSession(), []);
+  const initialAdminBoot = useMemo(() => loadInitialAdminSession(), []);
+
+  const [loggedInDoctorId, setLoggedInDoctorId] = useState<string | null>(
+    initialDoctorBoot.doctorId
   );
   const [doctorSessionNotice, setDoctorSessionNotice] = useState<string | null>(
-    null
+    initialDoctorBoot.expiredNotice
   );
-  const [adminSession, setAdminSession] = useState<AdminSession | null>(null);
+  const [adminSession, setAdminSession] = useState<AdminSession | null>(
+    initialAdminBoot.session
+  );
   const adminSessionRef = useRef<AdminSession | null>(adminSession);
   adminSessionRef.current = adminSession;
-  const [adminSessionNotice, setAdminSessionNotice] = useState<string | null>(null);
+  const [adminSessionNotice, setAdminSessionNotice] = useState<string | null>(
+    initialAdminBoot.expiredNotice
+  );
   const [isPrintOpen, setIsPrintOpen] = useState<boolean>(false);
   const [printSortMode, setPrintSortMode] =
     useState<OfficialReportSortMode>('by_gpa');
@@ -252,25 +273,41 @@ export default function App() {
     };
   }, []);
 
-  // Keep active sub-admin session synced live with Firestore adminUsers changes
+  // Keep active admin/sub-admin session synced & verified live against Firestore
   useEffect(() => {
-    setAdminSession((curr) => {
-      const synced = syncAdminSessionWithUsers(curr, state.adminUsers ?? []);
-      if (synced.notice) {
-        setAdminSessionNotice(synced.notice);
+    const curr = adminSessionRef.current;
+    if (!curr) return;
+    const verification = verifyPersistentAdminSession(
+      curr,
+      state.settings.adminPassword,
+      state.adminUsers ?? []
+    );
+    if (!verification.valid) {
+      setAdminSession(null);
+      clearPersistentAdminSession();
+      if (verification.notice) {
+        setAdminSessionNotice(verification.notice);
       }
-      return synced.session;
-    });
-  }, [state.adminUsers]);
+      return;
+    }
+    if (verification.notice) {
+      setAdminSessionNotice(verification.notice);
+    }
+    if (verification.nextSession !== curr) {
+      setAdminSession(verification.nextSession);
+    }
+  }, [state.settings.adminPassword, state.adminUsers]);
 
-  // Immediately kick out any logged-in doctor whose account is deactivated in Firestore
+  // Immediately kick out any logged-in doctor if deactivated, password changed, or session expired
   useEffect(() => {
     if (!loggedInDoctorId) return;
-    const currentDoc = state.doctors.find((d) => d.id === loggedInDoctorId);
-    if (currentDoc && !isDoctorActive(currentDoc)) {
+    const check = verifyPersistentDoctorSession(loggedInDoctorId, state.doctors);
+    if (!check.valid) {
       setLoggedInDoctorId(null);
-      clearActiveDoctorSession();
-      setDoctorSessionNotice(DOCTOR_DEACTIVATED_SESSION_NOTICE);
+      clearPersistentDoctorSession();
+      if (check.notice) {
+        setDoctorSessionNotice(check.notice);
+      }
     }
   }, [loggedInDoctorId, state.doctors]);
 
@@ -332,7 +369,7 @@ export default function App() {
     }
     if (!isDoctorActive(targetDoc)) {
       setLoggedInDoctorId(null);
-      clearActiveDoctorSession();
+      clearPersistentDoctorSession();
       setDoctorSessionNotice(DOCTOR_DEACTIVATED_SESSION_NOTICE);
       return { ok: false, error: DOCTOR_DEACTIVATED_SESSION_NOTICE };
     }
@@ -406,7 +443,7 @@ export default function App() {
     }
     if (!isDoctorActive(targetDoc)) {
       setLoggedInDoctorId(null);
-      clearActiveDoctorSession();
+      clearPersistentDoctorSession();
       setDoctorSessionNotice(DOCTOR_DEACTIVATED_SESSION_NOTICE);
       return {
         ok: false,
@@ -456,7 +493,7 @@ export default function App() {
         ),
         auditLogs: [log, ...curr.auditLogs],
       }));
-      saveActiveDoctorSession(doctorId);
+      savePersistentDoctorSession(nextDoc, hasRememberedDoctorSession());
       setCloudStatus('connected');
       setCloudStatusDetail('متصل لحظياً بقاعدة بيانات Cloud Firestore');
       return { ok: true };
@@ -557,6 +594,13 @@ export default function App() {
         settings: nextSettings,
         auditLogs: [log, ...curr.auditLogs],
       }));
+      if (hasRememberedAdminSession() && adminSessionRef.current?.kind === 'main_admin') {
+        savePersistentAdminSession(
+          adminSessionRef.current,
+          computeMainAdminSessionFingerprint(nextSettings.adminPassword),
+          true
+        );
+      }
       setCloudStatus('connected');
       setCloudStatusDetail('متصل لحظياً بقاعدة بيانات Cloud Firestore');
       return { ok: true };
@@ -689,12 +733,13 @@ export default function App() {
         error: 'لا تملك صلاحية تعديل الحد الأدنى لعدد الاختيارات.',
       };
     }
-    const validation = validateMinPreferencesInput(nextMin);
+    const prev = stateRef.current;
+    const maxSpecs = Math.max(1, prev.specialties.length);
+    const validation = validateMinPreferencesInput(nextMin, maxSpecs);
     if (!validation.valid) {
       return { ok: false, error: validation.error };
     }
-    const prev = stateRef.current;
-    const prevMin = resolveMinPreferences(prev.settings.minPreferences);
+    const prevMin = resolveMinPreferences(prev.settings.minPreferences, maxSpecs);
     const log = makeLog(
       'admin',
       formatAdminActorName(adminSessionRef.current),
@@ -715,6 +760,13 @@ export default function App() {
         settings: nextSettings,
         auditLogs: [log, ...curr.auditLogs],
       }));
+      if (hasRememberedAdminSession() && adminSessionRef.current?.kind === 'main_admin') {
+        savePersistentAdminSession(
+          adminSessionRef.current,
+          computeMainAdminSessionFingerprint(nextSettings.adminPassword),
+          true
+        );
+      }
       setCloudStatus('connected');
       setCloudStatusDetail('متصل لحظياً بقاعدة بيانات Cloud Firestore');
       return { ok: true };
@@ -815,6 +867,134 @@ export default function App() {
     }));
 
     syncWithCloud(updateSpecialtyInCloud(updatedSpec, log));
+  };
+
+  const handleAddSpecialty = async (
+    name: string,
+    seats: number
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!hasAdminPermission(adminSessionRef.current, 'manage_seats')) {
+      return {
+        ok: false,
+        error: 'لا تملك صلاحية إدارة المقاعد والاختصاصات.',
+      };
+    }
+    const prev = stateRef.current;
+    const validation = validateSpecialtyInput(
+      { name, seats },
+      prev.specialties
+    );
+    if (!validation.valid) {
+      return { ok: false, error: validation.error };
+    }
+    const newSpec = buildNewSpecialtyRecord(
+      validation.name,
+      validation.seats,
+      prev.specialties
+    );
+    const actorName = formatAdminActorName(adminSessionRef.current);
+    const trialPrefix = isTrialModeActive(prev.settings) ? '[وضع تجريبي] ' : '';
+    const log = makeLog(
+      'admin',
+      actorName,
+      'SPECIALTY_ADDED',
+      `${trialPrefix}إضافة اختصاص جديد: ${newSpec.name} بعدد (${newSpec.seats}) مقعداً (ت: ${newSpec.order}).`
+    );
+
+    try {
+      await addSpecialtyInCloud(newSpec, log);
+      setState((curr) => ({
+        ...curr,
+        specialties: curr.specialties.some((s) => s.id === newSpec.id)
+          ? curr.specialties
+          : [...curr.specialties, newSpec].sort((a, b) => a.order - b.order),
+        auditLogs: [log, ...curr.auditLogs],
+      }));
+      setCloudStatus('connected');
+      setCloudStatusDetail('متصل لحظياً بقاعدة بيانات Cloud Firestore');
+      return { ok: true };
+    } catch (err) {
+      setCloudStatus('disconnected');
+      setCloudStatusDetail(
+        err instanceof Error ? err.message : 'تعذر إضافة الاختصاص في Firestore'
+      );
+      return {
+        ok: false,
+        error: 'تعذر حفظ الاختصاص الجديد في قاعدة البيانات السحابية. تحقق من الاتصال وحاول مجدداً.',
+      };
+    }
+  };
+
+  const handleUpdateSpecialtyDetails = async (
+    specId: string,
+    name: string,
+    seats: number
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!hasAdminPermission(adminSessionRef.current, 'manage_seats')) {
+      return {
+        ok: false,
+        error: 'لا تملك صلاحية إدارة المقاعد والاختصاصات.',
+      };
+    }
+    const prev = stateRef.current;
+    const target = prev.specialties.find((s) => s.id === specId);
+    if (!target) {
+      return { ok: false, error: 'لم يتم العثور على الاختصاص المطلوب تعديله.' };
+    }
+    const validation = validateSpecialtyInput(
+      { name, seats },
+      prev.specialties,
+      specId
+    );
+    if (!validation.valid) {
+      return { ok: false, error: validation.error };
+    }
+    const updatedSpec = {
+      ...target,
+      name: validation.name,
+      seats: validation.seats,
+    };
+    const actorName = formatAdminActorName(adminSessionRef.current);
+    const trialPrefix = isTrialModeActive(prev.settings) ? '[وضع تجريبي] ' : '';
+    const changes: string[] = [];
+    if (target.name !== updatedSpec.name) {
+      changes.push(`الاسم من "${target.name}" إلى "${updatedSpec.name}"`);
+    }
+    if (target.seats !== updatedSpec.seats) {
+      changes.push(`المقاعد من ${target.seats} إلى ${updatedSpec.seats}`);
+    }
+    const summaryText =
+      changes.length > 0
+        ? `${trialPrefix}تعديل اختصاص (${updatedSpec.name}): ${changes.join('، ')}.`
+        : `${trialPrefix}تحديث بيانات اختصاص ${updatedSpec.name} دون تغيير.`;
+    const log = makeLog('admin', actorName, 'SPECIALTY_UPDATED', summaryText);
+
+    try {
+      await updateSpecialtyDetailsInCloud(
+        specId,
+        { name: updatedSpec.name, seats: updatedSpec.seats },
+        log
+      );
+      setState((curr) => ({
+        ...curr,
+        specialties: curr.specialties.map((s) =>
+          s.id === specId ? updatedSpec : s
+        ),
+        auditLogs: [log, ...curr.auditLogs],
+      }));
+      setCloudStatus('connected');
+      setCloudStatusDetail('متصل لحظياً بقاعدة بيانات Cloud Firestore');
+      return { ok: true };
+    } catch (err) {
+      setCloudStatus('disconnected');
+      setCloudStatusDetail(
+        err instanceof Error ? err.message : 'تعذر تعديل الاختصاص في Firestore'
+      );
+      return {
+        ok: false,
+        error: 'تعذر تحديث بيانات الاختصاص في قاعدة البيانات السحابية. تحقق من الاتصال وحاول مجدداً.',
+      };
+    }
   };
 
   const handleToggleSpecialtyTag = (specId: string, tag: SpecialtyTag) => {
@@ -990,6 +1170,13 @@ export default function App() {
         settings: nextSettings,
         auditLogs: [log, ...curr.auditLogs],
       }));
+      if (hasRememberedAdminSession() && adminSessionRef.current?.kind === 'main_admin') {
+        savePersistentAdminSession(
+          adminSessionRef.current,
+          computeMainAdminSessionFingerprint(nextSettings.adminPassword),
+          true
+        );
+      }
       setCloudStatus('connected');
       setCloudStatusDetail('متصل لحظياً بقاعدة بيانات Cloud Firestore');
       return { ok: true };
@@ -1092,7 +1279,7 @@ export default function App() {
 
       if (!nextIsActive && loggedInDoctorId === doctorId) {
         setLoggedInDoctorId(null);
-        clearActiveDoctorSession();
+        clearPersistentDoctorSession();
         setDoctorSessionNotice(DOCTOR_DEACTIVATED_SESSION_NOTICE);
       }
 
@@ -1133,7 +1320,7 @@ export default function App() {
 
     if (loggedInDoctorId === doctorId) {
       setLoggedInDoctorId(null);
-      clearActiveDoctorSession();
+      clearPersistentDoctorSession();
     }
 
     syncWithCloud(deleteDoctorInCloud(doctorId, log));
@@ -1156,7 +1343,7 @@ export default function App() {
       auditLogs: [log, ...curr.auditLogs],
     }));
     setLoggedInDoctorId(null);
-    clearActiveDoctorSession();
+    clearPersistentDoctorSession();
 
     syncWithCloud(
       replaceAllDoctorsInCloud(
@@ -1191,7 +1378,7 @@ export default function App() {
       auditLogs: [log, ...normalizedNewState.auditLogs],
     });
     setLoggedInDoctorId(null);
-    clearActiveDoctorSession();
+    clearPersistentDoctorSession();
 
     syncWithCloud(replaceFullStateInCloud(normalizedNewState, log));
   };
@@ -1219,7 +1406,7 @@ export default function App() {
       auditLogs: [log, ...fresh.auditLogs],
     });
     setLoggedInDoctorId(null);
-    clearActiveDoctorSession();
+    clearPersistentDoctorSession();
 
     syncWithCloud(replaceFullStateInCloud(fresh, log));
   };
@@ -1267,7 +1454,8 @@ export default function App() {
   };
 
   const handleLoginMainAdmin = async (
-    enteredPassword: string
+    enteredPassword: string,
+    rememberMe = true
   ): Promise<{ ok: boolean; error?: string }> => {
     const result = await verifyAdminPasswordFromFirestore(
       enteredPassword,
@@ -1289,14 +1477,21 @@ export default function App() {
     if (!result.valid) {
       return { ok: false, error: 'كلمة مرور المدير الرئيسي غير صحيحة.' };
     }
+    const nextSession = createMainAdminSession();
     setAdminSessionNotice(null);
-    setAdminSession(createMainAdminSession());
+    setAdminSession(nextSession);
+    savePersistentAdminSession(
+      nextSession,
+      computeMainAdminSessionFingerprint(result.storedPassword),
+      rememberMe
+    );
     return { ok: true };
   };
 
   const handleLoginSubAdmin = async (
     username: string,
-    password: string
+    password: string,
+    rememberMe = true
   ): Promise<{ ok: boolean; error?: string }> => {
     const result = await verifySubAdminLoginFromFirestore(
       username,
@@ -1320,8 +1515,17 @@ export default function App() {
         error: result.error ?? 'اسم المستخدم أو كلمة المرور الخاصة بالمشرف غير صحيحة.',
       };
     }
+    const usersPool = result.adminUsers ?? stateRef.current.adminUsers ?? [];
+    const matchedUser = usersPool.find((u) => u.id === result.session!.adminUserId);
     setAdminSessionNotice(null);
     setAdminSession(result.session);
+    if (matchedUser) {
+      savePersistentAdminSession(
+        result.session,
+        computeSubAdminSessionFingerprint(matchedUser),
+        rememberMe
+      );
+    }
     return { ok: true };
   };
 
@@ -1531,6 +1735,13 @@ export default function App() {
         settings: nextSettings,
         auditLogs: [log, ...curr.auditLogs],
       }));
+      if (hasRememberedAdminSession() && adminSessionRef.current?.kind === 'main_admin') {
+        savePersistentAdminSession(
+          adminSessionRef.current,
+          computeMainAdminSessionFingerprint(nextSettings.adminPassword),
+          true
+        );
+      }
       setCloudStatus('connected');
       setCloudStatusDetail('متصل لحظياً بقاعدة بيانات Cloud Firestore');
       return { ok: true };
@@ -1659,14 +1870,17 @@ export default function App() {
             loggedInDoctorId={loggedInDoctorId}
             doctorSessionNotice={doctorSessionNotice}
             onClearDoctorSessionNotice={() => setDoctorSessionNotice(null)}
-            onLoginDoctor={(id) => {
+            onLoginDoctor={(id, rememberMe = true) => {
               setDoctorSessionNotice(null);
               setLoggedInDoctorId(id);
-              saveActiveDoctorSession(id);
+              const docObj = stateRef.current.doctors.find((d) => d.id === id);
+              if (docObj) {
+                savePersistentDoctorSession(docObj, rememberMe);
+              }
             }}
             onLogoutDoctor={() => {
               setLoggedInDoctorId(null);
-              clearActiveDoctorSession();
+              clearPersistentDoctorSession();
             }}
             onSavePreferences={handleSaveDoctorPreferences}
             onChangeDoctorPassword={handleChangeDoctorPassword}
@@ -1682,7 +1896,10 @@ export default function App() {
             onClearSessionNotice={() => setAdminSessionNotice(null)}
             onLoginMainAdmin={handleLoginMainAdmin}
             onLoginSubAdmin={handleLoginSubAdmin}
-            onLogoutAdmin={() => setAdminSession(null)}
+            onLogoutAdmin={() => {
+              setAdminSession(null);
+              clearPersistentAdminSession();
+            }}
             onVerifyAdminPasswordForAction={handleVerifyAdminPasswordForAction}
             onSaveAdminUser={handleSaveAdminUser}
             onToggleAdminUserStatus={handleToggleAdminUserStatus}
@@ -1694,6 +1911,8 @@ export default function App() {
             onResetTieResolution={handleResetTieResolution}
             onUpdateSpecialtySeats={handleUpdateSpecialtySeats}
             onToggleSpecialtyTag={handleToggleSpecialtyTag}
+            onAddSpecialty={handleAddSpecialty}
+            onUpdateSpecialtyDetails={handleUpdateSpecialtyDetails}
             onStartTrialMode={handleStartTrialMode}
             onRevertTrialMode={handleRevertTrialMode}
             onApproveTrialMode={handleApproveTrialMode}

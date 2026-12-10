@@ -211,7 +211,7 @@ export const PrintableReportModal: React.FC<PrintableReportModalProps> = ({
               <p className="mt-1 text-xs font-medium text-slate-600">
                 {sortMode === 'by_gpa'
                   ? 'كشف موحّد مرتب تنازلياً حسب المعدل التراكمي الدقيق للأطباء النشطين'
-                  : 'كشف تفصيلي مجمّع حسب الاختصاصات الطبية المعتمدة (32 اختصاصاً)'}
+                  : `كشف تفصيلي مجمّع حسب الاختصاصات الطبية المعتمدة (${specialties.length} اختصاصاً)`}
               </p>
             </div>
 

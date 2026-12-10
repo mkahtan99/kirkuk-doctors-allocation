@@ -31,6 +31,7 @@ import {
   ShieldAlert,
   ChevronDown,
   ChevronUp,
+  X,
 } from 'lucide-react';
 import {
   ALL_SPECIALTY_TAGS,
@@ -87,11 +88,11 @@ import {
   isTrialModeActive,
 } from '../utils/trialSeatsMode';
 import {
-  MAX_DOCTOR_PREFERENCES,
   MIN_ALLOWED_PREFERENCES,
   resolveMinPreferences,
   validateMinPreferencesInput,
 } from '../utils/allocationViews';
+import { validateSpecialtyInput } from '../utils/specialtyManagement';
 import {
   formatDeadlineDisplayAr,
   formatIsoToLocalDateTimeInput,
@@ -106,11 +107,13 @@ interface AdminDashboardViewProps {
   adminSessionNotice: string | null;
   onClearSessionNotice: () => void;
   onLoginMainAdmin: (
-    enteredPassword: string
+    enteredPassword: string,
+    rememberMe?: boolean
   ) => Promise<{ ok: boolean; error?: string }>;
   onLoginSubAdmin: (
     username: string,
-    password: string
+    password: string,
+    rememberMe?: boolean
   ) => Promise<{ ok: boolean; error?: string }>;
   onLogoutAdmin: () => void;
   onVerifyAdminPasswordForAction: (enteredPassword: string) => Promise<boolean>;
@@ -131,6 +134,15 @@ interface AdminDashboardViewProps {
   onResetTieResolution: (conflictId: string) => void;
   onUpdateSpecialtySeats: (specId: string, seats: number) => void;
   onToggleSpecialtyTag: (specId: string, tag: SpecialtyTag) => void;
+  onAddSpecialty: (
+    name: string,
+    seats: number
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onUpdateSpecialtyDetails: (
+    specId: string,
+    name: string,
+    seats: number
+  ) => Promise<{ ok: boolean; error?: string }>;
   onStartTrialMode: () => Promise<{
     ok: boolean;
     error?: string;
@@ -196,6 +208,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   onResetTieResolution,
   onUpdateSpecialtySeats,
   onToggleSpecialtyTag,
+  onAddSpecialty,
+  onUpdateSpecialtyDetails,
   onStartTrialMode,
   onRevertTrialMode,
   onApproveTrialMode,
@@ -220,6 +234,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [subAdminPassword, setSubAdminPassword] = useState('');
   const [loginError, setLoginError] = useState<string | null>(null);
   const [isVerifyingLogin, setIsVerifyingLogin] = useState(false);
+  const [rememberMe, setRememberMe] = useState(true);
   const [activeTab, setActiveTab] = useState<AdminDashboardTabId>('overview');
   const [isSeedingCloud, setIsSeedingCloud] = useState(false);
   const [isSyncingDoctors, setIsSyncingDoctors] = useState(false);
@@ -259,6 +274,41 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [confirmRegenPass, setConfirmRegenPass] = useState(false);
   const [isStartingTrial, setIsStartingTrial] = useState(false);
   const [trialModalAction, setTrialModalAction] = useState<TrialModalAction>(null);
+
+  // Add / Edit Specialty Modal state
+  const [specialtyModalMode, setSpecialtyModalMode] = useState<'add' | 'edit' | null>(
+    null
+  );
+  const [editingSpecialtyId, setEditingSpecialtyId] = useState<string | null>(null);
+  const [specialtyNameInput, setSpecialtyNameInput] = useState('');
+  const [specialtySeatsInput, setSpecialtySeatsInput] = useState('1');
+  const [specialtyModalError, setSpecialtyModalError] = useState<string | null>(null);
+  const [isSavingSpecialty, setIsSavingSpecialty] = useState(false);
+
+  const openAddSpecialtyModal = () => {
+    setSpecialtyModalMode('add');
+    setEditingSpecialtyId(null);
+    setSpecialtyNameInput('');
+    setSpecialtySeatsInput('1');
+    setSpecialtyModalError(null);
+  };
+
+  const openEditSpecialtyModal = (spec: { id: string; name: string; seats: number }) => {
+    setSpecialtyModalMode('edit');
+    setEditingSpecialtyId(spec.id);
+    setSpecialtyNameInput(spec.name);
+    setSpecialtySeatsInput(String(spec.seats));
+    setSpecialtyModalError(null);
+  };
+
+  const closeSpecialtyModal = () => {
+    if (isSavingSpecialty) return;
+    setSpecialtyModalMode(null);
+    setEditingSpecialtyId(null);
+    setSpecialtyModalError(null);
+  };
+
+  const maxAllowedPreferences = Math.max(1, state.specialties.length);
   const [minPrefsInput, setMinPrefsInput] = useState<string>(() =>
     String(resolveMinPreferences(state.settings.minPreferences))
   );
@@ -379,7 +429,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     }
     setIsVerifyingLogin(true);
     try {
-      const res = await onLoginMainAdmin(entered);
+      const res = await onLoginMainAdmin(entered, rememberMe);
       if (res.ok) {
         setAdminPassInput('');
       } else {
@@ -402,7 +452,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     }
     setIsVerifyingLogin(true);
     try {
-      const res = await onLoginSubAdmin(subAdminUsername, subAdminPassword);
+      const res = await onLoginSubAdmin(subAdminUsername, subAdminPassword, rememberMe);
       if (res.ok) {
         setSubAdminUsername('');
         setSubAdminPassword('');
@@ -543,6 +593,18 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 />
               </div>
 
+              <label className="flex items-center gap-2.5 cursor-pointer select-none rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs text-slate-700 hover:bg-slate-100/70 transition-colors">
+                <input
+                  type="checkbox"
+                  data-testid="admin-remember-me-checkbox"
+                  checked={rememberMe}
+                  onChange={(e) => setRememberMe(e.target.checked)}
+                  className="h-4 w-4 rounded border-slate-300 text-teal-700 focus:ring-teal-700"
+                />
+                <span className="font-medium">البقاء مسجلاً للدخول على هذا الجهاز</span>
+                <span className="mr-auto text-[11px] text-slate-400">(14 يوماً)</span>
+              </label>
+
               {loginError && (
                 <div
                   role="alert"
@@ -600,6 +662,18 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none"
                 />
               </div>
+
+              <label className="flex items-center gap-2.5 cursor-pointer select-none rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs text-slate-700 hover:bg-slate-100/70 transition-colors">
+                <input
+                  type="checkbox"
+                  data-testid="subadmin-remember-me-checkbox"
+                  checked={rememberMe}
+                  onChange={(e) => setRememberMe(e.target.checked)}
+                  className="h-4 w-4 rounded border-slate-300 text-teal-700 focus:ring-teal-700"
+                />
+                <span className="font-medium">البقاء مسجلاً للدخول على هذا الجهاز</span>
+                <span className="mr-auto text-[11px] text-slate-400">(14 يوماً)</span>
+              </label>
 
               {loginError && (
                 <div
@@ -1802,7 +1876,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                       <p className="text-xs text-slate-600 leading-relaxed max-w-2xl">
                         {isTrialMode
                           ? 'النسخة الاحتياطية للمقاعد الأصلية محفوظة بأمان في قاعدة البيانات. أي تعديل تجريه على أعداد المقاعد أدناه يظهر فوراً للأطباء والزوار مع إمكانية التراجع الكامل أو الاعتماد النهائي.'
-                          : 'عند تفعيل الوضع التجريبي المباشر، يحفظ النظام تلقائياً نسخة احتياطية لأعداد المقاعد الأصلية (الـ 32 اختصاصاً)، ثم تتيح لك تجربة تعديل المقاعد ومشاهدة أثرها الفوري لدى الأطباء والزوار مع إمكانية إلغائها أو اعتمادها نهائياً.'}
+                          : `عند تفعيل الوضع التجريبي المباشر، يحفظ النظام تلقائياً نسخة احتياطية لأعداد المقاعد الأصلية (الـ ${state.specialties.length} اختصاصاً)، ثم تتيح لك تجربة تعديل المقاعد ومشاهدة أثرها الفوري لدى الأطباء والزوار مع إمكانية إلغائها أو اعتمادها نهائياً.`}
                       </p>
                     </div>
                   </div>
@@ -1917,26 +1991,37 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-5 py-4">
                 <div>
                   <h2 className="font-display text-base font-bold text-slate-900">
-                    إدارة المقاعد والوسوم للاختصاصات الـ 32
+                    إدارة المقاعد والوسوم للاختصاصات ({state.specialties.length})
                   </h2>
                   <p className="text-xs text-slate-500">
                     أي تغيير في عدد المقاعد يعيد تشغيل خوارزمية التوزيع تلقائياً ولحظياً.
                   </p>
                 </div>
-                <div className="flex flex-wrap items-center gap-4 text-xs font-semibold">
-                  <span className="font-mono-tabular text-slate-800">
-                    إجمالي المقاعد: {allocation.totalSeats}
-                  </span>
-                  <span className="font-mono-tabular text-teal-700">
-                    المشغولة: {allocation.filledSeats}
-                  </span>
-                  <span className="font-mono-tabular text-slate-600">
-                    الشاغرة:{' '}
-                    {Math.max(
-                      0,
-                      allocation.totalSeats - allocation.filledSeats - allocation.heldSeats
-                    )}
-                  </span>
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex flex-wrap items-center gap-4 text-xs font-semibold">
+                    <span className="font-mono-tabular text-slate-800">
+                      إجمالي المقاعد: {allocation.totalSeats}
+                    </span>
+                    <span className="font-mono-tabular text-teal-700">
+                      المشغولة: {allocation.filledSeats}
+                    </span>
+                    <span className="font-mono-tabular text-slate-600">
+                      الشاغرة:{' '}
+                      {Math.max(
+                        0,
+                        allocation.totalSeats - allocation.filledSeats - allocation.heldSeats
+                      )}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="add-specialty-btn"
+                    onClick={openAddSpecialtyModal}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-teal-800 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-teal-900 transition-colors whitespace-nowrap"
+                  >
+                    <Plus className="h-4 w-4" />
+                    <span>+ إضافة اختصاص جديد</span>
+                  </button>
                 </div>
               </div>
 
@@ -1977,6 +2062,16 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                             <td className="px-3 py-2.5 font-semibold text-slate-900">
                               <div className="flex flex-wrap items-center gap-2">
                                 <span>{spec.name}</span>
+                                <button
+                                  type="button"
+                                  data-testid={`edit-specialty-${spec.id}`}
+                                  onClick={() => openEditSpecialtyModal(spec)}
+                                  title={`تعديل اختصاص ${spec.name}`}
+                                  className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] font-medium text-slate-600 hover:border-teal-300 hover:bg-teal-50 hover:text-teal-800 transition-colors"
+                                >
+                                  <Edit3 className="h-3 w-3" />
+                                  <span>تعديل</span>
+                                </button>
                                 {trialDiff && (
                                   <span className="rounded border border-amber-300 bg-amber-100/80 px-1.5 py-0.5 font-mono-tabular text-[10px] font-bold text-amber-950">
                                     الأصل: {trialDiff.originalSeats} (
@@ -2099,7 +2194,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                       </h2>
                       <p className="text-xs text-slate-500 leading-relaxed">
                         يحدد أقل عدد من الاختصاصات يجب على الطبيب اختياره قبل تفعيل زر حفظ الرغبات
-                        في بوابة الطبيب (بين {MIN_ALLOWED_PREFERENCES} و {MAX_DOCTOR_PREFERENCES}{' '}
+                        في بوابة الطبيب (بين {MIN_ALLOWED_PREFERENCES} و {maxAllowedPreferences}{' '}
                         اختصاصاً).
                       </p>
                     </div>
@@ -2109,7 +2204,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     data-testid="admin-current-min-preferences-badge"
                     className="inline-flex items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-3 py-1.5 font-mono-tabular text-xs font-bold text-teal-900 whitespace-nowrap shrink-0"
                   >
-                    الحد الحالي: {currentMinPreferences} / {MAX_DOCTOR_PREFERENCES}
+                    الحد الحالي: {currentMinPreferences} / {maxAllowedPreferences}
                   </span>
                 </div>
 
@@ -2117,7 +2212,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   onSubmit={async (e) => {
                     e.preventDefault();
                     setMinPrefsNotice(null);
-                    const check = validateMinPreferencesInput(minPrefsInput);
+                    const check = validateMinPreferencesInput(
+                      minPrefsInput,
+                      maxAllowedPreferences
+                    );
                     if (!check.valid) {
                       setMinPrefsNotice({ type: 'error', text: check.error });
                       return;
@@ -2156,7 +2254,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                         className="block text-xs font-semibold text-slate-700"
                       >
                         عدد الاختيارات المطلوبة كحد أدنى ({MIN_ALLOWED_PREFERENCES} –{' '}
-                        {MAX_DOCTOR_PREFERENCES})
+                        {maxAllowedPreferences})
                       </label>
                       <div className="inline-flex items-center gap-1.5">
                         <button
@@ -2183,7 +2281,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           data-testid="admin-min-preferences-input"
                           type="number"
                           min={MIN_ALLOWED_PREFERENCES}
-                          max={MAX_DOCTOR_PREFERENCES}
+                          max={maxAllowedPreferences}
                           step={1}
                           dir="ltr"
                           disabled={isSavingMinPrefs}
@@ -2199,12 +2297,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           disabled={
                             isSavingMinPrefs ||
                             (Number(minPrefsInput) || currentMinPreferences) >=
-                              MAX_DOCTOR_PREFERENCES
+                              maxAllowedPreferences
                           }
                           onClick={() => {
                             const cur = Number(minPrefsInput) || currentMinPreferences;
                             setMinPrefsInput(
-                              String(Math.min(MAX_DOCTOR_PREFERENCES, Math.floor(cur) + 1))
+                              String(Math.min(maxAllowedPreferences, Math.floor(cur) + 1))
                             );
                             setMinPrefsNotice(null);
                           }}
@@ -2656,13 +2754,197 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               type: 'success',
               text:
                 action === 'revert'
-                  ? 'تم إلغاء الوضع التجريبي واسترجاع جميع المقاعد الأصلية للـ 32 اختصاصاً وتحديث النتائج الحية للجميع.'
+                  ? `تم إلغاء الوضع التجريبي واسترجاع جميع المقاعد الأصلية للاختصاصات (${state.specialties.length}) وتحديث النتائج الحية للجميع.`
                   : 'تم اعتماد أعداد المقاعد التجريبية نهائياً كأعداد رسمية وإغلاق الوضع التجريبي بنجاح.',
             });
           }
           return res;
         }}
       />
+
+      {specialtyModalMode && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="specialty-modal-title"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-4">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-teal-50 text-teal-800 border border-teal-200">
+                  {specialtyModalMode === 'add' ? (
+                    <Plus className="h-4 w-4" />
+                  ) : (
+                    <Edit3 className="h-4 w-4" />
+                  )}
+                </div>
+                <div>
+                  <h3
+                    id="specialty-modal-title"
+                    className="font-display text-sm font-bold text-slate-900"
+                  >
+                    {specialtyModalMode === 'add'
+                      ? 'إضافة اختصاص طبي جديد'
+                      : 'تعديل بيانات الاختصاص'}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    {specialtyModalMode === 'add'
+                      ? 'يُضاف فوراً إلى قاعدة البيانات وينعكس على جميع الواجهات.'
+                      : 'تحديث الاسم أو عدد المقاعد عبر updateDoc بأمان تام.'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={closeSpecialtyModal}
+                disabled={isSavingSpecialty}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700 disabled:opacity-40"
+                aria-label="إغلاق"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setSpecialtyModalError(null);
+                const check = validateSpecialtyInput(
+                  { name: specialtyNameInput, seats: specialtySeatsInput },
+                  state.specialties,
+                  specialtyModalMode === 'edit' ? (editingSpecialtyId ?? undefined) : undefined
+                );
+                if (!check.valid) {
+                  setSpecialtyModalError(check.error);
+                  return;
+                }
+                setIsSavingSpecialty(true);
+                try {
+                  const res =
+                    specialtyModalMode === 'add'
+                      ? await onAddSpecialty(check.name, check.seats)
+                      : await onUpdateSpecialtyDetails(
+                          editingSpecialtyId!,
+                          check.name,
+                          check.seats
+                        );
+                  if (res.ok) {
+                    setStatusNotice({
+                      type: 'success',
+                      text:
+                        specialtyModalMode === 'add'
+                          ? `تمت إضافة الاختصاص الجديد "${check.name}" بعدد (${check.seats}) مقعداً وتحديث كافة القوائم.`
+                          : `تم تحديث بيانات اختصاص "${check.name}" (${check.seats} مقعداً) بنجاح.`,
+                    });
+                    setSpecialtyModalMode(null);
+                    setEditingSpecialtyId(null);
+                  } else {
+                    setSpecialtyModalError(
+                      res.error ?? 'تعذر حفظ بيانات الاختصاص.'
+                    );
+                  }
+                } finally {
+                  setIsSavingSpecialty(false);
+                }
+              }}
+              className="p-5 space-y-4"
+            >
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="specialty-name-input"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  اسم الاختصاص الجديد
+                </label>
+                <input
+                  id="specialty-name-input"
+                  data-testid="specialty-name-input"
+                  type="text"
+                  value={specialtyNameInput}
+                  onChange={(e) => {
+                    setSpecialtyNameInput(e.target.value);
+                    setSpecialtyModalError(null);
+                  }}
+                  placeholder="مثال: طب الطوارئ والحالات الحرجة"
+                  disabled={isSavingSpecialty}
+                  className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none"
+                  autoFocus
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label
+                    htmlFor="specialty-seats-input"
+                    className="block text-xs font-semibold text-slate-700"
+                  >
+                    عدد المقاعد المخصصة (0 فأكثر)
+                  </label>
+                  {specialtyModalMode === 'edit' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSpecialtySeatsInput('0');
+                        setSpecialtyModalError(null);
+                      }}
+                      disabled={isSavingSpecialty}
+                      className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
+                    >
+                      تصفير المقاعد (0)
+                    </button>
+                  )}
+                </div>
+                <input
+                  id="specialty-seats-input"
+                  data-testid="specialty-seats-input"
+                  type="number"
+                  min={0}
+                  step={1}
+                  dir="ltr"
+                  value={specialtySeatsInput}
+                  onChange={(e) => {
+                    setSpecialtySeatsInput(e.target.value);
+                    setSpecialtyModalError(null);
+                  }}
+                  disabled={isSavingSpecialty}
+                  className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-center font-mono-tabular text-sm font-bold text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none"
+                />
+              </div>
+
+              {specialtyModalError && (
+                <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-800">
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 mt-0.5" />
+                  <span>{specialtyModalError}</span>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={closeSpecialtyModal}
+                  disabled={isSavingSpecialty}
+                  className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-45"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="submit"
+                  data-testid="save-specialty-modal-btn"
+                  disabled={isSavingSpecialty}
+                  className="rounded-lg bg-teal-800 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-900 disabled:opacity-45"
+                >
+                  {isSavingSpecialty
+                    ? 'جارٍ الحفظ...'
+                    : specialtyModalMode === 'add'
+                      ? 'حفظ وإضافة الاختصاص'
+                      : 'حفظ التعديلات'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

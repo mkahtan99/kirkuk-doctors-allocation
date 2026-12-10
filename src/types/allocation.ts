@@ -79,6 +79,8 @@ export interface AuditLogEntry {
     | 'PREFERENCES_UPDATED'
     | 'SEATS_UPDATED'
     | 'TAGS_UPDATED'
+    | 'SPECIALTY_ADDED'
+    | 'SPECIALTY_UPDATED'
     | 'TIE_RESOLVED'
     | 'TIE_RESET'
     | 'SUBMISSION_TOGGLED'
