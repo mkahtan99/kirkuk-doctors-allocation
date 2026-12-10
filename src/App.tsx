@@ -33,7 +33,7 @@ import {
   subscribeToFirestoreState,
   SyncMissingDoctorsResult,
   syncMissingSeedDoctorsToFirestore,
-  updateDoctorActiveSessionInCloud,
+  updateDoctorKnownDevicesInCloud,
   updateMinPreferencesInCloud,
   updateSpecialtyDetailsInCloud,
   updateSpecialtyInCloud,
@@ -41,6 +41,7 @@ import {
   updateSystemConfigInCloud,
   verifyAdminPasswordFromFirestore,
   verifySubAdminLoginFromFirestore,
+  writeAuditLogSafeInCloud,
 } from './services/firestoreService';
 import {
   AdminSession,
@@ -88,6 +89,10 @@ import {
   generateActiveSessionId,
   isDifferentDeviceInfo,
 } from './utils/deviceFingerprint';
+import {
+  detectCrossDoctorIntruder,
+  upsertKnownDevice,
+} from './utils/knownDevices';
 import {
   buildDoctorPasswordAuditSummary,
   validateDoctorPasswordChange,
@@ -312,6 +317,139 @@ export default function App() {
     }
   }, [state.settings.adminPassword, state.adminUsers]);
 
+  const restoredTrackedSessionRef = useRef<string | null>(null);
+
+  const processDoctorDeviceTracking = async (
+    doctorId: string,
+    eventSource: 'login' | 'session_restore' | 'preferences_updated',
+    newSessionId?: string
+  ) => {
+    const snapshotBefore = stateRef.current;
+    const targetDoc = snapshotBefore.doctors.find((d) => d.id === doctorId);
+    if (!targetDoc) return;
+
+    const deviceInfo = await collectDeviceFingerprint();
+    const nowIso = new Date().toISOString();
+
+    if (
+      eventSource === 'login' &&
+      isDifferentDeviceInfo(targetDoc.lastDeviceInfo, deviceInfo)
+    ) {
+      setPreviousDeviceLoginWarning(targetDoc.lastDeviceInfo ?? null);
+    }
+
+    const { nextKnownDevices, isNewDeviceForDoctor, previousDeviceName } =
+      upsertKnownDevice(targetDoc.knownDevices, deviceInfo, nowIso);
+
+    const updatedDoc: Doctor = {
+      ...targetDoc,
+      activeSessionId: newSessionId ?? targetDoc.activeSessionId ?? null,
+      lastDeviceInfo: deviceInfo,
+      knownDevices: nextKnownDevices,
+    };
+
+    const newLogs: AuditLogEntry[] = [];
+
+    // Explicit login audit log (isolated try/catch)
+    if (eventSource === 'login') {
+      const loginLog: AuditLogEntry = {
+        id: `log_login_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        timestamp: nowIso,
+        actorRole: 'doctor',
+        actorName: targetDoc.fullName,
+        actionType: 'DOCTOR_LOGIN',
+        summary: `تسجيل دخول الطبيب (${targetDoc.fullName}) — الجهاز: ${deviceInfo.deviceLabel}${deviceInfo.ipAddress ? ` · IP: ${deviceInfo.ipAddress}` : ''}.`,
+      };
+      newLogs.push(loginLog);
+      void writeAuditLogSafeInCloud(loginLog);
+    }
+
+    // Case A: Same doctor logging in from a second/new device
+    if (isNewDeviceForDoctor && previousDeviceName) {
+      const multiLog: AuditLogEntry = {
+        id: `log_multidev_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        timestamp: nowIso,
+        actorRole: 'system',
+        actorName: 'نظام مراقبة الأجهزة',
+        actionType: 'MULTI_DEVICE_ALERT',
+        summary: `تنبيه تعدد أجهزة: استخدم الطبيب (${targetDoc.fullName}) جهازاً جديداً (${deviceInfo.deviceLabel}) يختلف عن جهازه السابق (${previousDeviceName})${deviceInfo.ipAddress ? ` · IP: ${deviceInfo.ipAddress}` : ''}.`,
+        metadata: {
+          alertKind: 'multi_device',
+          affectedDoctorId: targetDoc.id,
+          affectedDoctorName: targetDoc.fullName,
+          suspectedDoctorId: targetDoc.id,
+          suspectedDoctorName: targetDoc.fullName,
+          matchLevel: 'multi_device',
+          matchLabel: 'تعدد أجهزة لنفس الطبيب',
+          deviceLabel: deviceInfo.deviceLabel,
+          previousDeviceName,
+          newDeviceName: deviceInfo.deviceLabel,
+          ipAddress: deviceInfo.ipAddress,
+          persistentDeviceId: deviceInfo.persistentDeviceId,
+          hardwareSignature: deviceInfo.hardwareSignature,
+          detectedAt: nowIso,
+          eventSource,
+        },
+      };
+      newLogs.push(multiLog);
+      void writeAuditLogSafeInCloud(multiLog);
+    }
+
+    // Case B: Cross-doctor intruder detection via knownDevices
+    const intruderMatch = detectCrossDoctorIntruder(
+      targetDoc.id,
+      stateRef.current.doctors,
+      deviceInfo
+    );
+    if (intruderMatch) {
+      const intruderLog: AuditLogEntry = {
+        id: `log_intruder_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        timestamp: nowIso,
+        actorRole: 'system',
+        actorName: 'نظام كشف الدخيل',
+        actionType: 'INTRUDER_ALERT',
+        summary: `تنبيه كشف دخيل محتمل (${intruderMatch.matchLabel}): تم استخدام حساب (${targetDoc.fullName}) من جهاز مرتبط مسبقاً بالطبيب (${intruderMatch.suspectedDoctor.fullName}) — الجهاز: ${deviceInfo.deviceLabel}${deviceInfo.ipAddress ? ` · IP: ${deviceInfo.ipAddress}` : ''}.`,
+        metadata: {
+          alertKind: 'intruder',
+          affectedDoctorId: targetDoc.id,
+          affectedDoctorName: targetDoc.fullName,
+          suspectedDoctorId: intruderMatch.suspectedDoctor.id,
+          suspectedDoctorName: intruderMatch.suspectedDoctor.fullName,
+          matchLevel: intruderMatch.matchLevel,
+          matchLabel: intruderMatch.matchLabel,
+          deviceLabel: deviceInfo.deviceLabel,
+          ipAddress: deviceInfo.ipAddress,
+          persistentDeviceId: deviceInfo.persistentDeviceId,
+          hardwareSignature: deviceInfo.hardwareSignature,
+          detectedAt: nowIso,
+          eventSource,
+        },
+      };
+      newLogs.push(intruderLog);
+      void writeAuditLogSafeInCloud(intruderLog);
+    }
+
+    setState((curr) => ({
+      ...curr,
+      doctors: curr.doctors.map((d) => (d.id === doctorId ? updatedDoc : d)),
+      auditLogs: newLogs.length > 0 ? [...newLogs, ...curr.auditLogs] : curr.auditLogs,
+    }));
+
+    // Persist knownDevices + activeSessionId in doctors collection via updateDoc
+    await updateDoctorKnownDevicesInCloud(doctorId, {
+      activeSessionId: newSessionId,
+      lastDeviceInfo: deviceInfo,
+      knownDevices: nextKnownDevices,
+    });
+
+    // Optional isolated deviceProfiles write (non-blocking if rules restrict it)
+    void recordDoctorDeviceAndDetectIntruderInCloud(
+      updatedDoc,
+      deviceInfo,
+      eventSource === 'preferences_updated' ? 'preferences_updated' : 'login'
+    ).catch(() => {});
+  };
+
   // Immediately kick out any logged-in doctor if deactivated, password changed, session expired, or logged in from another device
   useEffect(() => {
     if (!loggedInDoctorId) return;
@@ -329,6 +467,17 @@ export default function App() {
       if (check.notice) {
         setDoctorSessionNotice(check.notice);
       }
+      return;
+    }
+
+    // Track restored Remember Me sessions once per boot/doctor
+    const restoreKey = `${loggedInDoctorId}:${activeDoctorSessionId ?? 'restored'}`;
+    if (
+      state.doctors.length > 0 &&
+      restoredTrackedSessionRef.current !== restoreKey
+    ) {
+      restoredTrackedSessionRef.current = restoreKey;
+      void processDoctorDeviceTracking(loggedInDoctorId, 'session_restore');
     }
   }, [loggedInDoctorId, state.doctors, activeDoctorSessionId]);
 
@@ -424,20 +573,7 @@ export default function App() {
       await saveDoctorPreferencesInCloud(updatedDoc, log);
       setCloudStatus('connected');
       setCloudStatusDetail('متصل لحظياً بقاعدة بيانات Cloud Firestore');
-      void collectDeviceFingerprint().then((deviceInfo) =>
-        recordDoctorDeviceAndDetectIntruderInCloud(
-          updatedDoc,
-          deviceInfo,
-          'preferences_updated'
-        ).then(({ intruderAlerts }) => {
-          if (intruderAlerts.length > 0) {
-            setState((curr) => ({
-              ...curr,
-              auditLogs: [...intruderAlerts, ...curr.auditLogs],
-            }));
-          }
-        })
-      );
+      void processDoctorDeviceTracking(doctorId, 'preferences_updated');
       return { ok: true };
     } catch (err) {
       console.error('Failed to sync doctor preferences to Firestore:', err);
@@ -1911,45 +2047,13 @@ export default function App() {
               setDoctorSessionNotice(null);
               setPreviousDeviceLoginWarning(null);
               const newSessionId = generateActiveSessionId();
+              restoredTrackedSessionRef.current = `${id}:${newSessionId}`;
               setActiveDoctorSessionId(newSessionId);
               setLoggedInDoctorId(id);
               const docObj = stateRef.current.doctors.find((d) => d.id === id);
               if (docObj) {
                 savePersistentDoctorSession(docObj, rememberMe, Date.now(), newSessionId);
-                void collectDeviceFingerprint().then(async (deviceInfo) => {
-                  if (isDifferentDeviceInfo(docObj.lastDeviceInfo, deviceInfo)) {
-                    setPreviousDeviceLoginWarning(docObj.lastDeviceInfo ?? null);
-                  }
-                  setState((curr) => ({
-                    ...curr,
-                    doctors: curr.doctors.map((d) =>
-                      d.id === id
-                        ? {
-                            ...d,
-                            activeSessionId: newSessionId,
-                            lastDeviceInfo: deviceInfo,
-                          }
-                        : d
-                    ),
-                  }));
-                  try {
-                    await updateDoctorActiveSessionInCloud(id, newSessionId, deviceInfo);
-                  } catch {
-                    // Non-fatal if offline; local session remains active
-                  }
-                  const { intruderAlerts } =
-                    await recordDoctorDeviceAndDetectIntruderInCloud(
-                      docObj,
-                      deviceInfo,
-                      'login'
-                    );
-                  if (intruderAlerts.length > 0) {
-                    setState((curr) => ({
-                      ...curr,
-                      auditLogs: [...intruderAlerts, ...curr.auditLogs],
-                    }));
-                  }
-                });
+                void processDoctorDeviceTracking(id, 'login', newSessionId);
               }
             }}
             onLogoutDoctor={() => {

@@ -799,14 +799,24 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   );
 
   const intruderAlerts = useMemo(
-    () => state.auditLogs.filter((log) => log.actionType === 'INTRUDER_ALERT'),
+    () =>
+      state.auditLogs.filter(
+        (log) =>
+          log.actionType === 'INTRUDER_ALERT' ||
+          log.actionType === 'MULTI_DEVICE_ALERT'
+      ),
     [state.auditLogs]
   );
 
   // Filtered audit logs
   const filteredLogs = state.auditLogs.filter((log) => {
     if (logRoleFilter === 'intruder') {
-      if (log.actionType !== 'INTRUDER_ALERT') return false;
+      if (
+        log.actionType !== 'INTRUDER_ALERT' &&
+        log.actionType !== 'MULTI_DEVICE_ALERT'
+      ) {
+        return false;
+      }
     } else if (logRoleFilter !== 'all' && log.actorRole !== logRoleFilter) {
       return false;
     }
@@ -1370,6 +1380,14 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                                 {!active && (
                                   <span className="rounded border border-red-200 bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-800">
                                     مُلغى تفعيله
+                                  </span>
+                                )}
+                                {(doc.knownDevices?.length ?? 0) > 1 && (
+                                  <span
+                                    title={`تم تسجيل الدخول من ${doc.knownDevices!.length} أجهزة مختلفة`}
+                                    className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 font-mono-tabular text-[10px] font-bold text-amber-800"
+                                  >
+                                    {doc.knownDevices!.length} أجهزة
                                   </span>
                                 )}
                               </div>
@@ -2551,25 +2569,49 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                         <tbody className="divide-y divide-slate-100">
                           {intruderAlerts.map((alert) => {
                             const meta = alert.metadata;
+                            const isMultiDevice =
+                              alert.actionType === 'MULTI_DEVICE_ALERT' ||
+                              meta?.alertKind === 'multi_device';
                             const isConfirmed =
                               meta?.matchLevel === 'confirmed_device_id';
                             return (
-                              <tr key={alert.id} className="hover:bg-red-50/30">
+                              <tr
+                                key={alert.id}
+                                className={
+                                  isMultiDevice
+                                    ? 'hover:bg-amber-50/40'
+                                    : 'hover:bg-red-50/30'
+                                }
+                              >
                                 <td className="px-4 py-2.5 font-bold text-slate-900">
-                                  {meta?.affectedDoctorName ?? 'غير محدد'}
+                                  {meta?.affectedDoctorName ?? alert.actorName}
                                 </td>
-                                <td className="px-4 py-2.5 font-bold text-red-800">
-                                  {meta?.suspectedDoctorName ?? 'غير محدد'}
+                                <td className="px-4 py-2.5 font-bold">
+                                  {isMultiDevice ? (
+                                    <span className="text-amber-900">
+                                      نفس الطبيب ({meta?.previousDeviceName ?? 'جهاز سابق'} ←{' '}
+                                      {meta?.newDeviceName ?? meta?.deviceLabel ?? 'جهاز جديد'})
+                                    </span>
+                                  ) : (
+                                    <span className="text-red-800">
+                                      {meta?.suspectedDoctorName ?? 'غير محدد'}
+                                    </span>
+                                  )}
                                 </td>
                                 <td className="px-4 py-2.5">
                                   <span
                                     className={`inline-flex rounded-md border px-2 py-0.5 text-[11px] font-bold ${
-                                      isConfirmed
-                                        ? 'border-red-300 bg-red-100 text-red-900'
-                                        : 'border-amber-300 bg-amber-100 text-amber-900'
+                                      isMultiDevice
+                                        ? 'border-amber-300 bg-amber-50 text-amber-900'
+                                        : isConfirmed
+                                          ? 'border-red-300 bg-red-100 text-red-900'
+                                          : 'border-orange-300 bg-orange-100 text-orange-900'
                                     }`}
                                   >
-                                    {meta?.matchLabel ?? 'تطابق أمني'}
+                                    {meta?.matchLabel ??
+                                      (isMultiDevice
+                                        ? 'تعدد أجهزة لنفس الطبيب'
+                                        : 'كشف دخيل محتمل')}
                                   </span>
                                 </td>
                                 <td className="px-4 py-2.5 text-slate-600">

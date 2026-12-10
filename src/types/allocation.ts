@@ -27,6 +27,15 @@ export interface DoctorDeviceInfo {
   loginAt: string;
 }
 
+export interface KnownDeviceRecord {
+  deviceId: string;
+  hardwareSignature: string;
+  deviceName: string;
+  ipAddress: string | null;
+  firstSeenAt: string;
+  lastSeenAt: string;
+}
+
 export interface Doctor {
   id: string;
   seq: number;
@@ -44,6 +53,7 @@ export interface Doctor {
   deactivatedReason?: string;
   activeSessionId?: string | null;
   lastDeviceInfo?: DoctorDeviceInfo | null;
+  knownDevices?: KnownDeviceRecord[];
 }
 
 export interface TieConflict {
@@ -82,18 +92,21 @@ export interface AllocationResult {
 export type AuditActorRole = 'admin' | 'doctor' | 'system';
 
 export interface IntruderAlertMetadata {
+  alertKind?: 'intruder' | 'multi_device';
   affectedDoctorId: string;
   affectedDoctorName: string;
   suspectedDoctorId: string;
   suspectedDoctorName: string;
-  matchLevel: 'confirmed_device_id' | 'probable_hardware_ip';
+  matchLevel: 'confirmed_device_id' | 'probable_hardware_ip' | 'multi_device';
   matchLabel: string;
   deviceLabel: string;
+  previousDeviceName?: string;
+  newDeviceName?: string;
   ipAddress: string | null;
   persistentDeviceId: string;
   hardwareSignature: string;
   detectedAt: string;
-  eventSource: 'login' | 'preferences_updated';
+  eventSource: 'login' | 'session_restore' | 'preferences_updated';
 }
 
 export interface AuditLogEntry {
@@ -124,6 +137,8 @@ export interface AuditLogEntry {
     | 'MIN_PREFERENCES_UPDATED'
     | 'SUBMISSION_DEADLINE_UPDATED'
     | 'SUBMISSION_AUTO_CLOSED'
+    | 'DOCTOR_LOGIN'
+    | 'MULTI_DEVICE_ALERT'
     | 'INTRUDER_ALERT'
     | 'DATA_IMPORTED'
     | 'DATA_EXPORTED'

@@ -24,6 +24,7 @@ import {
   Doctor,
   DoctorDeviceInfo,
   IntruderAlertMetadata,
+  KnownDeviceRecord,
   Specialty,
   SystemSettings,
   SystemState,
@@ -101,6 +102,7 @@ function serializeDoctor(docData: Doctor): Record<string, unknown> {
     deactivatedReason: docData.deactivatedReason ?? '',
     activeSessionId: docData.activeSessionId ?? null,
     lastDeviceInfo: docData.lastDeviceInfo ?? null,
+    knownDevices: Array.isArray(docData.knownDevices) ? docData.knownDevices : [],
   };
 }
 
@@ -413,6 +415,7 @@ export function subscribeToFirestoreState(
             deactivatedReason: raw.deactivatedReason ?? '',
             activeSessionId: raw.activeSessionId ?? null,
             lastDeviceInfo: raw.lastDeviceInfo ?? null,
+            knownDevices: Array.isArray(raw.knownDevices) ? raw.knownDevices : [],
           };
         })
       );
@@ -1739,6 +1742,40 @@ export async function updateDoctorActiveSessionInCloud(
   }
 }
 
+export async function updateDoctorKnownDevicesInCloud(
+  doctorId: string,
+  payload: {
+    activeSessionId?: string;
+    lastDeviceInfo: DoctorDeviceInfo;
+    knownDevices: KnownDeviceRecord[];
+  }
+): Promise<void> {
+  try {
+    const updatePayload: Record<string, unknown> = {
+      lastDeviceInfo: payload.lastDeviceInfo,
+      knownDevices: payload.knownDevices,
+    };
+    if (payload.activeSessionId) {
+      updatePayload.activeSessionId = payload.activeSessionId;
+    }
+    await updateDoc(doc(db, COL_DOCTORS, doctorId), updatePayload);
+  } catch (error) {
+    logFirestoreError(
+      error,
+      OperationType.UPDATE,
+      `${COL_DOCTORS}/${doctorId}:knownDevices`
+    );
+  }
+}
+
+export async function writeAuditLogSafeInCloud(log: AuditLogEntry): Promise<void> {
+  try {
+    await setDoc(doc(db, COL_AUDIT_LOGS, log.id), serializeAuditLog(log));
+  } catch (error) {
+    logFirestoreError(error, OperationType.CREATE, `${COL_AUDIT_LOGS}/${log.id}`);
+  }
+}
+
 function mergeDeviceDoctorRefs(
   existing: DeviceProfileDoctorRef[] | undefined,
   doctor: Doctor,
@@ -1891,8 +1928,9 @@ export async function recordDoctorDeviceAndDetectIntruderInCloud(
     ]);
 
     return { intruderAlerts };
-  } catch (error) {
-    logFirestoreError(error, OperationType.WRITE, `${COL_DEVICE_PROFILES}:${doctor.id}`);
+  } catch {
+    // Optional deviceProfiles collection may be restricted by Firestore rules;
+    // primary detection runs reliably via doctors.knownDevices + auditLogs.
     return { intruderAlerts: [] };
   }
 }
