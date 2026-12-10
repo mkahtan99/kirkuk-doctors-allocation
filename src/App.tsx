@@ -22,6 +22,7 @@ import {
   recordDoctorDeviceAndDetectIntruderInCloud,
   replaceAllDoctorsInCloud,
   replaceFullStateInCloud,
+  resetDoctorSessionAndDevicesInCloud,
   revertTrialSeatsModeInCloud,
   saveAdminUsersInCloud,
   saveDoctorInCloud,
@@ -318,6 +319,11 @@ export default function App() {
   }, [state.settings.adminPassword, state.adminUsers]);
 
   const restoredTrackedSessionRef = useRef<string | null>(null);
+  const pendingSessionSyncRef = useRef<{
+    doctorId: string;
+    sessionId: string;
+    previousRemoteSessionId: string | null;
+  } | null>(null);
 
   const processDoctorDeviceTracking = async (
     doctorId: string,
@@ -453,6 +459,26 @@ export default function App() {
   // Immediately kick out any logged-in doctor if deactivated, password changed, session expired, or logged in from another device
   useEffect(() => {
     if (!loggedInDoctorId) return;
+
+    const currentDoc = state.doctors.find((d) => d.id === loggedInDoctorId);
+    const pending = pendingSessionSyncRef.current;
+    if (
+      pending &&
+      pending.doctorId === loggedInDoctorId &&
+      pending.sessionId === activeDoctorSessionId
+    ) {
+      if (currentDoc?.activeSessionId === pending.sessionId) {
+        // Firestore has caught up with our new login session
+        pendingSessionSyncRef.current = null;
+      } else if (
+        currentDoc &&
+        currentDoc.activeSessionId === pending.previousRemoteSessionId
+      ) {
+        // Stale pre-login snapshot during active login transition — do not kick out
+        return;
+      }
+    }
+
     const check = verifyPersistentDoctorSession(
       loggedInDoctorId,
       state.doctors,
@@ -460,6 +486,7 @@ export default function App() {
       activeDoctorSessionId
     );
     if (!check.valid) {
+      pendingSessionSyncRef.current = null;
       setLoggedInDoctorId(null);
       setActiveDoctorSessionId(null);
       setPreviousDeviceLoginWarning(null);
@@ -1497,6 +1524,59 @@ export default function App() {
     syncWithCloud(deleteDoctorInCloud(doctorId, log));
   };
 
+  const handleResetDoctorSessionAndDevices = async (
+    doctorId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!hasAdminPermission(adminSessionRef.current, 'manage_doctors')) {
+      return { ok: false, error: 'لا تملك صلاحية إدارة حسابات الأطباء.' };
+    }
+    const prev = stateRef.current;
+    const target = prev.doctors.find((d) => d.id === doctorId);
+    if (!target) {
+      return { ok: false, error: 'لم يتم العثور على سجل الطبيب المطلوب.' };
+    }
+    const actorName = formatAdminActorName(adminSessionRef.current);
+    const log = makeLog(
+      'admin',
+      actorName,
+      'DOCTOR_REACTIVATED',
+      `إعادة ضبط الجلسة والأجهزة وفك الحظر لحساب الطبيب: ${target.fullName} (إعادة التفعيل وتصفير activeSessionId وknownDevices).`
+    );
+
+    try {
+      await resetDoctorSessionAndDevicesInCloud(doctorId, log);
+      setState((curr) => ({
+        ...curr,
+        doctors: curr.doctors.map((d) =>
+          d.id === doctorId
+            ? {
+                ...d,
+                isActive: true,
+                deactivatedAt: null,
+                deactivatedReason: '',
+                activeSessionId: null,
+                lastDeviceInfo: null,
+                knownDevices: [],
+              }
+            : d
+        ),
+        auditLogs: [log, ...curr.auditLogs],
+      }));
+      setCloudStatus('connected');
+      setCloudStatusDetail('متصل لحظياً بقاعدة بيانات Cloud Firestore');
+      return { ok: true };
+    } catch (err) {
+      setCloudStatus('disconnected');
+      setCloudStatusDetail(
+        err instanceof Error ? err.message : 'تعذر إعادة ضبط الجلسة والأجهزة في Firestore'
+      );
+      return {
+        ok: false,
+        error: 'تعذر إعادة ضبط الجلسة والأجهزة في قاعدة البيانات السحابية. حاول مجدداً.',
+      };
+    }
+  };
+
   const handleImportDoctorsList = (doctors: Doctor[], sourceLabel: string) => {
     if (!hasAdminPermission(adminSessionRef.current, 'manage_doctors')) return;
     const prev = stateRef.current;
@@ -2048,11 +2128,25 @@ export default function App() {
               setPreviousDeviceLoginWarning(null);
               const newSessionId = generateActiveSessionId();
               restoredTrackedSessionRef.current = `${id}:${newSessionId}`;
+              const docObj = stateRef.current.doctors.find((d) => d.id === id);
+              pendingSessionSyncRef.current = {
+                doctorId: id,
+                sessionId: newSessionId,
+                previousRemoteSessionId: docObj?.activeSessionId ?? null,
+              };
+              if (docObj) {
+                // Save to localStorage/sessionStorage FIRST before updating Firestore/state
+                savePersistentDoctorSession(docObj, rememberMe, Date.now(), newSessionId);
+                setState((curr) => ({
+                  ...curr,
+                  doctors: curr.doctors.map((d) =>
+                    d.id === id ? { ...d, activeSessionId: newSessionId } : d
+                  ),
+                }));
+              }
               setActiveDoctorSessionId(newSessionId);
               setLoggedInDoctorId(id);
-              const docObj = stateRef.current.doctors.find((d) => d.id === id);
               if (docObj) {
-                savePersistentDoctorSession(docObj, rememberMe, Date.now(), newSessionId);
                 void processDoctorDeviceTracking(id, 'login', newSessionId);
               }
             }}
@@ -2106,6 +2200,7 @@ export default function App() {
             onGenerateAllPasswords={handleGenerateAllPasswords}
             onSaveDoctor={handleSaveDoctor}
             onSetDoctorActiveStatus={handleSetDoctorActiveStatus}
+            onResetDoctorSessionAndDevices={handleResetDoctorSessionAndDevices}
             onDeleteDoctor={handleDeleteDoctor}
             onImportDoctorsList={handleImportDoctorsList}
             onRestoreFullState={handleRestoreFullState}

@@ -164,6 +164,9 @@ interface AdminDashboardViewProps {
     nextIsActive: boolean,
     reason?: string
   ) => Promise<{ ok: boolean; error?: string }>;
+  onResetDoctorSessionAndDevices: (
+    doctorId: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   onDeleteDoctor: (doctorId: string) => void;
   onImportDoctorsList: (doctors: Doctor[], sourceLabel: string) => void;
   onRestoreFullState: (newState: SystemState) => void;
@@ -219,6 +222,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   onGenerateAllPasswords,
   onSaveDoctor,
   onSetDoctorActiveStatus,
+  onResetDoctorSessionAndDevices,
   onImportDoctorsList,
   onRestoreFullState,
   onResetToDefaults,
@@ -267,6 +271,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [statusModalTarget, setStatusModalTarget] =
     useState<DoctorStatusModalTarget | null>(null);
+  const [resettingDoctorId, setResettingDoctorId] = useState<string | null>(null);
 
   // Modals & confirmations
   const [isJsonModalOpen, setIsJsonModalOpen] = useState(false);
@@ -1446,6 +1451,43 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                                     className="rounded border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
                                   >
                                     <Edit3 className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    data-testid={`reset-session-devices-${doc.id}`}
+                                    disabled={resettingDoctorId === doc.id}
+                                    onClick={async () => {
+                                      setResettingDoctorId(doc.id);
+                                      try {
+                                        const res = await onResetDoctorSessionAndDevices(
+                                          doc.id
+                                        );
+                                        if (res.ok) {
+                                          setStatusNotice({
+                                            type: 'success',
+                                            text: `تم فك الحظر وإعادة ضبط الجلسة والأجهزة لحساب (${doc.fullName}) بنجاح.`,
+                                          });
+                                        } else {
+                                          setStatusNotice({
+                                            type: 'error',
+                                            text:
+                                              res.error ??
+                                              'تعذر إعادة ضبط الجلسة والأجهزة.',
+                                          });
+                                        }
+                                      } finally {
+                                        setResettingDoctorId(null);
+                                      }
+                                    }}
+                                    title="فك الحظر وإعادة تفعيل الحساب وتصفير الجلسات والأجهزة المسجلة"
+                                    className="inline-flex items-center gap-1 rounded border border-teal-200 bg-teal-50 px-2 py-1 text-[11px] font-semibold text-teal-800 transition-colors hover:bg-teal-700 hover:text-white disabled:opacity-45 whitespace-nowrap shrink-0"
+                                  >
+                                    <RotateCcw className="h-3.5 w-3.5" />
+                                    <span>
+                                      {resettingDoctorId === doc.id
+                                        ? 'جارٍ الضبط...'
+                                        : 'إعادة ضبط الجلسة والأجهزة'}
+                                    </span>
                                   </button>
                                   {active ? (
                                     <button

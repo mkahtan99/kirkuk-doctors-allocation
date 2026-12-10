@@ -1776,6 +1776,30 @@ export async function writeAuditLogSafeInCloud(log: AuditLogEntry): Promise<void
   }
 }
 
+export async function resetDoctorSessionAndDevicesInCloud(
+  doctorId: string,
+  log: AuditLogEntry
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, COL_DOCTORS, doctorId), {
+      isActive: true,
+      deactivatedAt: null,
+      deactivatedReason: '',
+      activeSessionId: null,
+      lastDeviceInfo: null,
+      knownDevices: [],
+    });
+    await setDoc(doc(db, COL_AUDIT_LOGS, log.id), serializeAuditLog(log));
+  } catch (error) {
+    logFirestoreError(
+      error,
+      OperationType.UPDATE,
+      `${COL_DOCTORS}/${doctorId}:resetSessionAndDevices`
+    );
+    throw error;
+  }
+}
+
 function mergeDeviceDoctorRefs(
   existing: DeviceProfileDoctorRef[] | undefined,
   doctor: Doctor,

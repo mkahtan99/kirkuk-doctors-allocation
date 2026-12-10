@@ -277,6 +277,7 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
     setIsDropdownOpen(false);
     setHighlightedIndex(-1);
     setLoginError(null);
+    onClearDoctorSessionNotice?.();
   };
 
   const handleClearDoctor = () => {
@@ -721,7 +722,11 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
                   type={showPassword ? 'text' : 'password'}
                   dir="ltr"
                   value={passwordInput}
-                  onChange={(e) => setPasswordInput(e.target.value)}
+                  onChange={(e) => {
+                    setPasswordInput(e.target.value);
+                    setLoginError(null);
+                    onClearDoctorSessionNotice?.();
+                  }}
                   placeholder="••••••••"
                   autoComplete="current-password"
                   className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2.5 pl-10 text-sm text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none"
