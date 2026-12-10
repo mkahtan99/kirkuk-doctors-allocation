@@ -164,7 +164,7 @@ export const DoctorEditModal: React.FC<DoctorEditModalProps> = ({
               <input
                 id="edit-gpa"
                 type="number"
-                step="0.001"
+                step="any"
                 min={0}
                 max={100}
                 dir="ltr"
